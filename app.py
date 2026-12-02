@@ -51,7 +51,7 @@ def fetch(url):
         data = response.read(80 * 1024 * 1024 + 1)
         if len(data) > 80 * 1024 * 1024:
             raise ValueError("Source exceeds 80 MiB")
-        if data[:2] == b"\\x1f\\x8b":
+        if data[:2] == bytes([0x1f, 0x8b]):
             data = gzip.decompress(data)
         return data
 
@@ -129,7 +129,7 @@ def update_playlist():
     output = ["#EXTM3U"]
     for _, _, info, extras, url in unique:
         output.extend([info, *extras, url])
-    atomic_write("us-mx.m3u", ("\\n".join(output) + "\\n").encode())
+    atomic_write("us-mx.m3u", (chr(10).join(output) + chr(10)).encode())
     return len(unique)
 
 
