@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """USA/Mexico IPTV organizer and configurable XMLTV feed merger."""
 import gzip
+import io
+import subprocess
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
@@ -201,9 +203,35 @@ def update_playlist():
     return len(unique)
 
 
+def grab_compatible_guide(ids):
+    base = Path("/opt/epg")
+    if not ids or not base.is_dir():
+        return None
+    selected = ET.Element("channels")
+    seen = set()
+    for path in sorted((base / "sites").glob("*/*.channels.xml")):
+        for channel in ET.parse(path).getroot():
+            cid = channel.get("xmltv_id")
+            if cid in ids and cid not in seen:
+                selected.append(channel)
+                seen.add(cid)
+    print(f"iptv-org guide candidates: {len(seen)}/{len(ids)}", flush=True)
+    if not seen:
+        return None
+    DATA.mkdir(parents=True, exist_ok=True)
+    channels = DATA / "grab.channels.xml"
+    output = DATA / "grab-guide.xml"
+    ET.ElementTree(selected).write(channels, encoding="utf-8", xml_declaration=True)
+    output.unlink(missing_ok=True)
+    subprocess.run(["npm", "run", "grab", "---", "--channels=" + str(channels),
+                    "--output=" + str(output), "--days=2", "--maxConnections=2"],
+                   cwd=base, check=True, timeout=7200)
+    return output.read_bytes()
+
+
 def update_epg():
     urls = [u.strip() for u in os.getenv("EPG_URLS", "").split(",") if u.strip()]
-    if not urls:
+    if not urls and not Path("/opt/epg").is_dir():
         return "not configured"
     root = ET.Element("tv", {"generator-info-name": "xLab IPTV EPG"})
     playlist = DATA / "us-mx.m3u"
@@ -223,9 +251,17 @@ def update_epg():
     channel_ids = set()
     programme_ids = set()
     succeeded = 0
-    for url in urls:
+    sources = [(url, None) for url in urls]
+    if os.getenv("IPTV_ORG_GRAB", "1") == "1" and Path("/opt/epg").is_dir():
         try:
-            source = ET.fromstring(fetch(url))
+            guide = grab_compatible_guide(ids)
+            if guide:
+                sources.insert(0, ("iptv-org", guide))
+        except Exception as exc:
+            print("iptv-org grab failed:", exc, flush=True)
+    for url, local in sources:
+        try:
+            source = ET.fromstring(local if local is not None else fetch(url))
             if source.tag != "tv":
                 raise ValueError("Not an XMLTV document")
             mapping = {}
@@ -277,7 +313,7 @@ def worker():
         now = time.monotonic()
         for name, due, interval, fn in [
             ("playlist", next_playlist, max(1, int(os.getenv("PLAYLIST_INTERVAL_MINUTES", "360"))) * 60, update_playlist),
-            ("epg", next_epg, max(1, int(os.getenv("EPG_INTERVAL_MINUTES", "30"))) * 60, update_epg),
+            ("epg", next_epg, max(720 if Path("/opt/epg").is_dir() and os.getenv("IPTV_ORG_GRAB", "1") == "1" else 1, int(os.getenv("EPG_INTERVAL_MINUTES", "30"))) * 60, update_epg),
         ]:
             if now < due:
                 continue
