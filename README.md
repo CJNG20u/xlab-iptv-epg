@@ -6,7 +6,7 @@ Self-hosted USA + Mexico IPTV playlist organizer and XMLTV guide aggregator for 
 - Downloads the [iptv-org](https://github.com/iptv-org/iptv) US and MX country playlists.
 - Groups channels as `USA | News`, `Mexico | Kids`, etc., preserving logos and tvg-id values.
 - Refreshes playlists every 6 hours and XMLTV every 30 minutes.
-- Supports one or more XMLTV or gzipped XMLTV feed URLs; keeps the last successful output on failure.
+- Includes USA and Latino/Mexico community XMLTV feed defaults, and supports custom XMLTV URLs; keeps the last successful output on failure.
 - Serves `/us-mx.m3u`, `/guide.xml` and `/health.json` on port 8080.
 
 **Important:** The iptv-org/epg repository is a *guide grabber*, not a universal ready-made XMLTV URL. Add authorized XMLTV feed URLs to `EPG_URLS` in `.env` to populate guide.xml. Without them, the playlist works but the guide remains empty. Some channels will lack schedule data even with feeds configured. The project does not bypass geo restrictions or verify stream availability.
@@ -43,7 +43,7 @@ Data is stored in a named Docker volume. Use an unprivileged LXC with nesting en
 | `EPG_URLS` | empty | Comma-separated XMLTV or XMLTV.gz URLs |
 | `REQUEST_TIMEOUT_SECONDS` | `90` | HTTP request timeout |
 
-EPG feeds may impose rate limits or require less frequent downloads. The EPG interval is a check schedule, not permission to poll a provider faster than its terms allow. This is a starting implementation; direct iptv-org/epg grabber configuration and provider-specific minimum refresh intervals are future improvements.
+The default guide feeds come from [EPGTalk](https://epgtalk.com/) and are independent of iptv-org/epg. EPG feeds may impose rate limits or require less frequent downloads. The EPG interval is a check schedule, not permission to poll a provider faster than its terms allow. This is a starting implementation; direct iptv-org/epg grabber configuration and provider-specific minimum refresh intervals are future improvements.
 
 ## Sources and attribution
 
