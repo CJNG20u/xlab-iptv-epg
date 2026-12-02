@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """USA/Mexico IPTV organizer and configurable XMLTV feed merger."""
 import gzip
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
 import json
 import os
 import re
@@ -106,6 +109,41 @@ def parse_playlist(content, country):
     return items
 
 
+def confirmed_missing(entry):
+    # Only definitive HTTP failures count; timeouts and access restrictions do not.
+    try:
+        req = urllib.request.Request(entry[4], headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-1023"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return False
+    except HTTPError as exc:
+        return exc.code in (404, 410)
+    except Exception:
+        return False
+
+
+def filter_streams(entries):
+    if os.getenv("VALIDATE_STREAMS", "1") != "1":
+        return entries
+    path = DATA / "stream-failures.json"
+    try:
+        previous = json.loads(path.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    failures = {}
+    kept = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for entry, missing in zip(entries, pool.map(confirmed_missing, entries)):
+            url = entry[4]
+            count = previous.get(url, 0) + 1 if missing else 0
+            if count:
+                failures[url] = count
+            if count < 2:
+                kept.append(entry)
+    atomic_write("stream-failures.json", json.dumps(failures).encode())
+    print("stream validation:", len(entries)-len(kept), "repeated HTTP 404/410 failures", flush=True)
+    return kept or entries
+
+
 def update_playlist():
     entries = []
     for country, url in PLAYLIST_SOURCES.items():
@@ -126,6 +164,7 @@ def update_playlist():
         ORDER.index(e[1]) if e[1] in ORDER else len(ORDER),
         e[1].casefold(), e[2].split(",")[-1].casefold()
     ))
+    unique = filter_streams(unique)
     output = ["#EXTM3U"]
     for _, _, info, extras, url in unique:
         output.extend([info, *extras, url])
@@ -138,6 +177,20 @@ def update_epg():
     if not urls:
         return "not configured"
     root = ET.Element("tv", {"generator-info-name": "xLab IPTV EPG"})
+    playlist = DATA / "us-mx.m3u"
+    names = defaultdict(set)
+    ids = set()
+    def norm(value):
+        return re.sub(r"[^\w]", "", value.casefold())
+    if playlist.exists():
+        for line in playlist.read_text().splitlines():
+            if line.startswith("#EXTINF:"):
+                cid = attribute(line, "tvg-id")
+                if cid:
+                    ids.add(cid)
+                    for name in (attribute(line, "tvg-name"), line.rsplit(",", 1)[-1]):
+                        if name:
+                            names[norm(name)].add(cid)
     channel_ids = set()
     programme_ids = set()
     succeeded = 0
@@ -146,10 +199,26 @@ def update_epg():
             source = ET.fromstring(fetch(url))
             if source.tag != "tv":
                 raise ValueError("Not an XMLTV document")
+            mapping = {}
+            for channel in source.findall("channel"):
+                old = channel.get("id")
+                if old in ids:
+                    mapping[old] = old
+                    continue
+                candidates = set()
+                for name in channel.findall("display-name"):
+                    candidates.update(names.get(norm(name.text or ""), set()))
+                if len(candidates) == 1:
+                    mapping[old] = next(iter(candidates))
             for child in source:
                 cid = child.get("id") if child.tag == "channel" else child.get("channel")
                 if not cid:
                     continue
+                if ids:
+                    if cid not in mapping:
+                        continue
+                    cid = mapping[cid]
+                    child.set("id" if child.tag == "channel" else "channel", cid)
                 if child.tag == "channel":
                     if cid in channel_ids:
                         continue
@@ -168,7 +237,8 @@ def update_epg():
     if not succeeded or not programme_ids:
         raise ValueError("No usable XMLTV programme data; keeping previous guide")
     atomic_write("guide.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
-    return f"{len(channel_ids)} channels, {len(programme_ids)} programmes"
+    matched = len({key[0] for key in programme_ids} & ids)
+    return f"{len(channel_ids)} channels, {len(programme_ids)} programmes; {matched}/{len(ids)} playlist IDs matched"
 
 
 def worker():
