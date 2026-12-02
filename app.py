@@ -13,8 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-DATA = Path("/data")
-DATA.mkdir(parents=True, exist_ok=True)
+DATA = Path(os.getenv("DATA_DIR", "/data"))
 PLAYLIST_SOURCES = {
     "USA": "https://iptv-org.github.io/iptv/countries/us.m3u",
     "Mexico": "https://iptv-org.github.io/iptv/countries/mx.m3u",
@@ -57,6 +56,7 @@ def fetch(url):
 
 
 def atomic_write(filename, data):
+    DATA.mkdir(parents=True, exist_ok=True)
     path = DATA / filename
     tmp = DATA / (filename + ".tmp")
     tmp.write_bytes(data)
@@ -217,6 +217,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    DATA.mkdir(parents=True, exist_ok=True)
     # A valid but empty XMLTV document is served until a feed is configured.
     if not (DATA / "guide.xml").exists():
         atomic_write("guide.xml", b'<?xml version="1.0" encoding="UTF-8"?><tv/>')
