@@ -42,6 +42,7 @@ ORDER = ["News", "Entertainment", "Sports", "Movies", "Kids", "Music",
          "Weather", "Culture", "Government", "Shopping", "Other"]
 STATUS = {"playlist": None, "epg": None, "errors": {}}
 LOCK = threading.Lock()
+VALIDATION_ENTRIES = []
 
 
 def fetch(url):
@@ -132,7 +133,9 @@ def filter_streams(entries):
     failures = {}
     kept = []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for entry, missing in zip(entries, pool.map(confirmed_missing, entries)):
+        for index, (entry, missing) in enumerate(zip(entries, pool.map(confirmed_missing, entries)), 1):
+            if index % 50 == 0 or index == len(entries):
+                print(f"stream validation progress: {index}/{len(entries)}", flush=True)
             url = entry[4]
             count = previous.get(url, 0) + 1 if missing else 0
             if count:
@@ -142,6 +145,30 @@ def filter_streams(entries):
     atomic_write("stream-failures.json", json.dumps(failures).encode())
     print("stream validation:", len(entries)-len(kept), "repeated HTTP 404/410 failures", flush=True)
     return kept or entries
+
+
+def apply_cached_failures(entries):
+    if os.getenv("VALIDATE_STREAMS", "1") != "1":
+        return entries
+    try:
+        failures = json.loads((DATA / "stream-failures.json").read_text())
+    except (OSError, ValueError):
+        return entries
+    return [e for e in entries if failures.get(e[4], 0) < 2] or entries
+
+
+def validation_worker():
+    while True:
+        with LOCK:
+            entries = list(VALIDATION_ENTRIES)
+        if not entries:
+            time.sleep(5)
+            continue
+        try:
+            filter_streams(entries)
+        except Exception as exc:
+            print("stream validation failed:", exc, flush=True)
+        time.sleep(max(60, int(os.getenv("PLAYLIST_INTERVAL_MINUTES", "360")) * 60))
 
 
 def update_playlist():
@@ -164,7 +191,9 @@ def update_playlist():
         ORDER.index(e[1]) if e[1] in ORDER else len(ORDER),
         e[1].casefold(), e[2].split(",")[-1].casefold()
     ))
-    unique = filter_streams(unique)
+    with LOCK:
+        VALIDATION_ENTRIES[:] = unique
+    unique = apply_cached_failures(unique)
     output = ["#EXTM3U"]
     for _, _, info, extras, url in unique:
         output.extend([info, *extras, url])
@@ -292,4 +321,5 @@ if __name__ == "__main__":
     if not (DATA / "guide.xml").exists():
         atomic_write("guide.xml", b'<?xml version="1.0" encoding="UTF-8"?><tv/>')
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=validation_worker, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
