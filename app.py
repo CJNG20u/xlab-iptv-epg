@@ -56,7 +56,7 @@ def fetch(url):
 
 
 def atomic_write(filename, data):
-    DATA.mkdir(parents=True, exist_ok=True)
+        DATA.mkdir(parents=True, exist_ok=True)
     path = DATA / filename
     tmp = DATA / (filename + ".tmp")
     tmp.write_bytes(data)
@@ -217,6 +217,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    DATA.mkdir(parents=True, exist_ok=True)
     DATA.mkdir(parents=True, exist_ok=True)
     # A valid but empty XMLTV document is served until a feed is configured.
     if not (DATA / "guide.xml").exists():
