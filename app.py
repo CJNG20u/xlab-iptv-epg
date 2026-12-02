@@ -56,7 +56,7 @@ def fetch(url):
 
 
 def atomic_write(filename, data):
-        DATA.mkdir(parents=True, exist_ok=True)
+    DATA.mkdir(parents=True, exist_ok=True)
     path = DATA / filename
     tmp = DATA / (filename + ".tmp")
     tmp.write_bytes(data)
@@ -64,7 +64,7 @@ def atomic_write(filename, data):
 
 
 def attribute(line, name):
-    match = re.search(r'(?<![\\w-])' + re.escape(name) + r'="([^"]*)"', line)
+    match = re.search(r'(?<![\w-])' + re.escape(name) + r'="([^"]*)"', line)
     return match.group(1) if match else ""
 
 
@@ -217,7 +217,6 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    DATA.mkdir(parents=True, exist_ok=True)
     DATA.mkdir(parents=True, exist_ok=True)
     # A valid but empty XMLTV document is served until a feed is configured.
     if not (DATA / "guide.xml").exists():
