@@ -1,6 +1,6 @@
 # XLab IPTV EPG
 
-Deploy the curated USA and Mexico playlist and its XMLTV guide from a single Docker Compose stack. The bundled playlist includes 100 USA channels, with Tampa Bay local stations, and 35 Mexican national or broadly distributed feeds.
+Deploy the curated USA and Mexico playlist and its XMLTV guide from a single Docker Compose stack. The 107-feed playlist includes 82 USA feeds, with FOX 13 Tampa Bay and ABC7 Sarasota, and 25 Mexican national or broadly distributed feeds.
 
 ## Deploy with Dockge
 
@@ -23,6 +23,8 @@ docker compose up -d --build
 ```
 
 Both deployment methods use the included defaults and create the persistent data volume automatically.
+
+When updating an existing stack, startup removes retired feed IDs from its cached guide and provider preferences. Retained schedules stay available while the background refresh runs.
 
 ## Player and health URLs
 

@@ -323,13 +323,12 @@ def load_guide():
 
 def cached_guide():
     try:
-        path = DATA / "guide.xml.gz"
-        if path.exists():
-            content = load_guide()
-        else:
-            with (DATA / "guide.xml").open("rb") as handle:
-                content = handle.read(MAX_GUIDE + 1)
-        return parse_guide(content)
+        return parse_guide(load_guide())
+    except (OSError, ValueError, ET.ParseError, EOFError):
+        pass
+    try:
+        with (DATA / "guide.xml").open("rb") as handle:
+            return parse_guide(handle.read(MAX_GUIDE + 1))
     except (OSError, ValueError, ET.ParseError, EOFError):
         return None
 
@@ -408,9 +407,16 @@ def coverage(channels, programmes, started):
 def provider_history():
     try:
         history = json.loads((DATA / "epg-providers.json").read_text())
-        return history["preferred"], history["repeated_404"]
+        preferred, failures = history["preferred"], history["repeated_404"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}, {}
+    return (preferred if isinstance(preferred, dict) else {},
+            failures if isinstance(failures, dict) else {})
+
+
+def save_provider_history(preferred, failures):
+    atomic_write("epg-providers.json", json.dumps(
+        {"preferred": preferred, "repeated_404": failures}, sort_keys=True).encode())
 
 
 def next_batches(providers, pending, preferred, failures):
@@ -504,8 +510,7 @@ def update_epg(channels):
                 publish_guide(channels, programmes)
                 LOG.info("Initial guide now has %s channels; retrieval continues", len(programmes))
 
-    atomic_write("epg-providers.json", json.dumps(
-        {"preferred": preferred, "repeated_404": failures}, sort_keys=True).encode())
+    save_provider_history(preferred, failures)
     if not programmes:
         raise ValueError(f"No usable schedules from {len(mapped)} mapped channels")
     apply_verified_delay(programmes, channels, started, end)
@@ -531,12 +536,18 @@ def initialize(channels):
     atomic_write("playlist.m3u", render_playlist(channels, cached_playlist(channels)))
     started = now()
     root = cached_guide()
+    legacy = DATA / "guide.xml"
     programmes = ({} if root is None else
                   select_programmes(root, channels, started, started + timedelta(days=3)))
-    if (root is None or not (DATA / "guide.xml.gz").exists()
+    if (root is None or legacy.exists()
             or any(entry.get("id") not in channels for entry in root.findall("channel"))
             or any(entry.get("channel") not in channels for entry in root.findall("programme"))):
         publish_guide(channels, programmes)
+    legacy.unlink(missing_ok=True)
+    preferred, failures = provider_history()
+    if preferred.keys() - channels.keys():
+        save_provider_history({cid: entry for cid, entry in preferred.items() if cid in channels},
+                              failures)
     stats = coverage(channels, programmes, started)
     return {
         "ready": True,

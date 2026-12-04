@@ -43,20 +43,34 @@ class AppTests(unittest.TestCase):
     def test_master_metadata_and_order(self):
         raw = app.MASTER.read_bytes()
         channels = app.parse_playlist(raw)
-        self.assertEqual(sum('group-title="USA | ' in entry.info for entry in channels.values()), 100)
+        self.assertEqual(len(channels), 107)
+        self.assertEqual(sum('group-title="USA | ' in entry.info for entry in channels.values()), 82)
+        self.assertEqual(sum('group-title="Mexico | ' in entry.info for entry in channels.values()), 25)
         self.assertTrue({"Fox.us@WTVT", "ABC.us@WWSB", "LasEstrellas.mx@SD", "Canal5.mx@SD",
-                         "AztecaUno.mx@SD", "Azteca7.mx@SD", "ImagenTV.mx@SD",
-                         "ILCECanal15SummaSaberes.mx@SD"} <= channels.keys())
+                         "AztecaUno.mx@SD", "Azteca7.mx@SD"} <= channels.keys())
         self.assertFalse(any(cid.startswith(("Multimedios", "Canal13", "TVP", "TVMar"))
                              and 'group-title="Mexico | ' in entry.info
                              for cid, entry in channels.items()))
-        self.assertIn("DePeliculaPlus.mx@SD", channels)
+        removed = set("""
+            ClassicCinema.us@SD TCM.us@West BarkTV.us@SD Roar.us@WTVF IONPlus.us@East
+            Roar.us@KOKITV YoutooAmerica.us@KVVBLD Roar.us@KCWX TrueCrimeNetwork.us@SD
+            UnivisionTlnovelas.us@SD CameraSmileTV.us@SD RetroTV.us@East TVSFamilyChannel.us@SD
+            ChefChampion.us@SD ChefRocShow.us@SD Create.us@SD FlowersTVUSA.us@SD KIIOLD101.us@HD
+            DePeliculaPlus.mx@SD MyTimeMovieNetwork.mx@SD PopcornCentral.mx@SD GikTVMX.mx@SD
+            ZAZ.mx@SD ElChavoTV.mx@HD ImagenTV.mx@SD MC.mx@SD TVMigrante.mx@SD
+            ILCECanal15SummaSaberes.mx@SD
+        """.split())
+        self.assertFalse(removed & channels.keys())
         self.assertEqual(app.render_playlist(channels, {}).splitlines()[1:], raw.splitlines()[1:])
 
     def test_reduced_master_prunes_existing_guide_before_upstream_refresh(self):
         old_root = ET.fromstring(xml())
         old_root.extend(ET.fromstring(xml(SECOND)))
         app.atomic_write("guide.xml.gz", gzip.compress(ET.tostring(old_root)))
+        app.atomic_write("guide.xml", ET.tostring(old_root))
+        preferred = {FIRST: ["kept.test", "1"], SECOND: ["removed.test", "2"]}
+        failures = {"unavailable.test": 3}
+        app.save_provider_history(preferred, failures)
         reduced = {FIRST: self.channels[FIRST]}
         with patch.object(app, "now", return_value=START):
             status = app.initialize(reduced)
@@ -65,7 +79,20 @@ class AppTests(unittest.TestCase):
         self.assertEqual([entry.get("channel") for entry in guide.findall("programme")], [FIRST])
         self.assertEqual(status["epg"]["selected_channels"], 1)
         self.assertEqual(status["epg"]["covered_channels"], 1)
+        self.assertFalse((app.DATA / "guide.xml").exists())
+        self.assertEqual(app.provider_history(), ({FIRST: preferred[FIRST]}, failures))
         self.assertEqual(app.parse_playlist((app.DATA / "playlist.m3u").read_bytes()), reduced)
+
+    def test_legacy_guide_recovery_prunes_removed_feeds(self):
+        old_root = ET.fromstring(xml())
+        old_root.extend(ET.fromstring(xml(SECOND)))
+        app.atomic_write("guide.xml.gz", b"invalid gzip")
+        app.atomic_write("guide.xml", ET.tostring(old_root))
+        with patch.object(app, "now", return_value=START):
+            app.initialize({FIRST: self.channels[FIRST]})
+        self.assertEqual([e.get("channel") for e in ET.fromstring(app.load_guide()).findall("programme")],
+                         [FIRST])
+        self.assertFalse((app.DATA / "guide.xml").exists())
 
     def test_invalid_or_duplicate_master_entries(self):
         for bad in (MASTER.replace(b"#EXTM3U", b"bad"), MASTER + MASTER.split(b"\n", 1)[1],
