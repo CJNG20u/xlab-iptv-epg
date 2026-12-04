@@ -1,6 +1,6 @@
 # XLab IPTV EPG
 
-Deploy the curated 200-channel USA and Mexico playlist, including Tampa Bay local stations, and its XMLTV guide from a single Docker Compose stack.
+Deploy the curated USA and Mexico playlist and its XMLTV guide from a single Docker Compose stack. The bundled playlist includes 100 USA channels, with Tampa Bay local stations, and 35 Mexican national or broadly distributed feeds.
 
 ## Deploy with Dockge
 

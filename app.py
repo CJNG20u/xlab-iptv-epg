@@ -269,12 +269,20 @@ def xmltv_time(value):
     return datetime.strptime(value, "%Y%m%d%H%M%S %z").astimezone(timezone.utc)
 
 
-def read_programmes(content, ids, start, end):
+def parse_guide(content):
     if len(content) > MAX_GUIDE:
         raise ValueError("XMLTV output exceeds the size limit")
     root = ET.fromstring(content)
     if root.tag != "tv":
         raise ValueError("Expected an XMLTV tv element")
+    return root
+
+
+def read_programmes(content, ids, start, end):
+    return select_programmes(parse_guide(content), ids, start, end)
+
+
+def select_programmes(root, ids, start, end):
     declared = {element.get("id") for element in root.findall("channel")}
     programmes = defaultdict(dict)
     for entry in root.findall("programme"):
@@ -313,7 +321,7 @@ def load_guide():
         return handle.read(MAX_GUIDE + 1)
 
 
-def cache_programmes(channels, started, end):
+def cached_guide():
     try:
         path = DATA / "guide.xml.gz"
         if path.exists():
@@ -321,9 +329,14 @@ def cache_programmes(channels, started, end):
         else:
             with (DATA / "guide.xml").open("rb") as handle:
                 content = handle.read(MAX_GUIDE + 1)
-        return read_programmes(content, channels, started, end)
+        return parse_guide(content)
     except (OSError, ValueError, ET.ParseError, EOFError):
-        return {}
+        return None
+
+
+def cache_programmes(channels, started, end):
+    root = cached_guide()
+    return {} if root is None else select_programmes(root, channels, started, end)
 
 
 def schedule_days(schedule, started):
@@ -430,6 +443,7 @@ def update_epg(channels):
     LOG.info("EPG discovery: %s providers, %s/%s exact feed IDs",
              len(providers), len(mapped), len(channels))
     preferred, failures = provider_history()
+    preferred = {cid: entry for cid, entry in preferred.items() if cid in channels}
     programmes = {}
     cached = cache_programmes(channels, started, end)
     initial = not cached
@@ -516,8 +530,12 @@ def initialize(channels):
     DATA.mkdir(parents=True, exist_ok=True)
     atomic_write("playlist.m3u", render_playlist(channels, cached_playlist(channels)))
     started = now()
-    programmes = cache_programmes(channels, started, started + timedelta(days=3))
-    if not (DATA / "guide.xml.gz").exists():
+    root = cached_guide()
+    programmes = ({} if root is None else
+                  select_programmes(root, channels, started, started + timedelta(days=3)))
+    if (root is None or not (DATA / "guide.xml.gz").exists()
+            or any(entry.get("id") not in channels for entry in root.findall("channel"))
+            or any(entry.get("channel") not in channels for entry in root.findall("programme"))):
         publish_guide(channels, programmes)
     stats = coverage(channels, programmes, started)
     return {

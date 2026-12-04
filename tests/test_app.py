@@ -43,8 +43,29 @@ class AppTests(unittest.TestCase):
     def test_master_metadata_and_order(self):
         raw = app.MASTER.read_bytes()
         channels = app.parse_playlist(raw)
-        self.assertEqual(len(channels), 200)
+        self.assertEqual(sum('group-title="USA | ' in entry.info for entry in channels.values()), 100)
+        self.assertTrue({"Fox.us@WTVT", "ABC.us@WWSB", "LasEstrellas.mx@SD", "Canal5.mx@SD",
+                         "AztecaUno.mx@SD", "Azteca7.mx@SD", "ImagenTV.mx@SD",
+                         "ILCECanal15SummaSaberes.mx@SD"} <= channels.keys())
+        self.assertFalse(any(cid.startswith(("Multimedios", "Canal13", "TVP", "TVMar"))
+                             and 'group-title="Mexico | ' in entry.info
+                             for cid, entry in channels.items()))
+        self.assertIn("DePeliculaPlus.mx@SD", channels)
         self.assertEqual(app.render_playlist(channels, {}).splitlines()[1:], raw.splitlines()[1:])
+
+    def test_reduced_master_prunes_existing_guide_before_upstream_refresh(self):
+        old_root = ET.fromstring(xml())
+        old_root.extend(ET.fromstring(xml(SECOND)))
+        app.atomic_write("guide.xml.gz", gzip.compress(ET.tostring(old_root)))
+        reduced = {FIRST: self.channels[FIRST]}
+        with patch.object(app, "now", return_value=START):
+            status = app.initialize(reduced)
+        guide = ET.fromstring(app.load_guide())
+        self.assertEqual([entry.get("id") for entry in guide.findall("channel")], [FIRST])
+        self.assertEqual([entry.get("channel") for entry in guide.findall("programme")], [FIRST])
+        self.assertEqual(status["epg"]["selected_channels"], 1)
+        self.assertEqual(status["epg"]["covered_channels"], 1)
+        self.assertEqual(app.parse_playlist((app.DATA / "playlist.m3u").read_bytes()), reduced)
 
     def test_invalid_or_duplicate_master_entries(self):
         for bad in (MASTER.replace(b"#EXTM3U", b"bad"), MASTER + MASTER.split(b"\n", 1)[1],

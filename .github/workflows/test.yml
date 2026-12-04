@@ -31,12 +31,13 @@ jobs:
           assert b'x-tvg-url="http://127.0.0.1:8080/guide.xml"' in data
           master = app.parse_playlist(app.MASTER.read_bytes())
           published = app.parse_playlist(data)
-          assert len(master) == 200 and list(master) == list(published)
+          assert list(master) == list(published)
           assert all(master[cid].info == published[cid].info for cid in master)
 
           for data in (get("/guide.xml"), gzip.decompress(get("/guide.xml.gz"))):
               root = ET.fromstring(data)
               assert root.tag == "tv"
+              assert all(el.get("id") in master for el in root.findall("channel"))
               assert all(el.get("channel") in master for el in root.findall("programme"))
           assert json.loads(get("/health.json"))["ready"]
           PY
