@@ -1,361 +1,432 @@
 #!/usr/bin/env python3
-"""USA/Mexico IPTV organizer and configurable XMLTV feed merger."""
+"""Publish the curated playlist and an automatically generated XMLTV guide."""
 import gzip
-import io
-import subprocess
-from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from urllib.error import HTTPError
 import json
+import logging
 import os
 import re
+import signal
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 DATA = Path(os.getenv("DATA_DIR", "/data"))
-PLAYLIST_SOURCES = {
-    "USA": "https://iptv-org.github.io/iptv/countries/us.m3u",
-    "Mexico": "https://iptv-org.github.io/iptv/countries/mx.m3u",
-}
-CATEGORY_MAP = {
-    "news": "News", "sports": "Sports", "sport": "Sports",
-    "movies": "Movies", "movie": "Movies", "cinema": "Movies",
-    "entertainment": "Entertainment", "general": "Entertainment",
-    "kids": "Kids", "children": "Kids", "animation": "Kids",
-    "music": "Music", "documentary": "Documentaries",
-    "documentaries": "Documentaries", "education": "Documentaries",
-    "lifestyle": "Lifestyle", "cooking": "Lifestyle",
-    "religious": "Religious", "religion": "Religious",
-    "local": "Local TV", "legislative": "Government",
-    "business": "Business", "weather": "Weather", "travel": "Lifestyle",
-    "comedy": "Entertainment", "series": "Entertainment",
-    "culture": "Culture", "outdoor": "Lifestyle", "auto": "Lifestyle",
-    "shop": "Shopping", "shopping": "Shopping",
-    "classic": "Entertainment", "science": "Documentaries",
-}
-ORDER = ["News", "Entertainment", "Sports", "Movies", "Kids", "Music",
-         "Documentaries", "Local TV", "Lifestyle", "Religious", "Business",
-         "Weather", "Culture", "Government", "Shopping", "Other"]
-STATUS = {"playlist": None, "epg": None, "errors": {}}
+MASTER = Path(__file__).with_name("XLab-USA-Mexico-Tampa.m3u")
+EPG = Path("/opt/epg")
+STREAMS = "https://iptv-org.github.io/api/streams.json"
+REFRESH = int(os.getenv("REFRESH_SECONDS", "43200"))
+RETRY = int(os.getenv("RETRY_SECONDS", "900"))
+MAX_DOWNLOAD = 16 * 1024 * 1024
+MAX_GUIDE = 64 * 1024 * 1024
+MAX_PROVIDER_ATTEMPTS = 3
+GRAB_BUDGET = 90 * 60
+CHANNEL_ID = re.compile(r"[A-Za-z0-9_-]+\.[a-z]{2}@[A-Za-z0-9_-]+")
+EXTINF = re.compile(r'#EXTINF:-?\d+(?:\s+[\w-]+="[^"]*")*,\s*\S.*')
+HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?")
+TIMESTAMP = re.compile(r"\d{14}(?: [+-]\d{4})?")
+LOG = logging.getLogger("xlab")
 LOCK = threading.Lock()
-VALIDATION_ENTRIES = []
+
+
+@dataclass(frozen=True)
+class Channel:
+    id: str
+    info: str
+    options: tuple[str, ...]
+    url: str
+
+
+def now():
+    return datetime.now(timezone.utc)
 
 
 def fetch(url):
-    if urlsplit(url).scheme not in ("http", "https"):
-        raise ValueError("Only HTTP(S) sources are supported")
-    timeout = int(os.getenv("REQUEST_TIMEOUT_SECONDS", "90"))
-    req = urllib.request.Request(url, headers={"User-Agent": "xlab-iptv-epg/0.1"})
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        data = response.read(80 * 1024 * 1024 + 1)
-        if len(data) > 80 * 1024 * 1024:
-            raise ValueError("Source exceeds 80 MiB")
-        if data[:2] == bytes([0x1f, 0x8b]):
-            data = gzip.decompress(data)
-        return data
+    req = urllib.request.Request(url, headers={"User-Agent": "xlab-iptv-epg/1"})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        data = response.read(MAX_DOWNLOAD + 1)
+    if len(data) > MAX_DOWNLOAD:
+        raise ValueError("Stream catalog exceeds the download limit")
+    return data
 
 
-def atomic_write(filename, data):
-    DATA.mkdir(parents=True, exist_ok=True)
+def atomic_write(filename, content):
     path = DATA / filename
-    tmp = DATA / (filename + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
-
-
-def attribute(line, name):
-    match = re.search(r'(?<![\w-])' + re.escape(name) + r'="([^"]*)"', line)
-    return match.group(1) if match else ""
-
-
-def category(line):
-    raw = attribute(line, "group-title").split(";")[0].strip()
-    return CATEGORY_MAP.get(raw.casefold(), raw.title() if raw else "Other")
-
-
-def parse_playlist(content, country):
-    lines = content.decode("utf-8-sig", errors="replace").splitlines()
-    items = []
-    i = 0
-    while i < len(lines):
-        line = lines[i].strip()
-        i += 1
-        if not line.startswith("#EXTINF:"):
-            continue
-        extras = []
-        while i < len(lines) and lines[i].strip().startswith("#") and not lines[i].startswith("#EXTINF:"):
-            extras.append(lines[i].strip())
-            i += 1
-        if i >= len(lines) or lines[i].startswith("#EXTINF:"):
-            continue
-        url = lines[i].strip()
-        i += 1
-        if not url.startswith(("http://", "https://")):
-            continue
-        group = category(line)
-        if group not in ORDER:
-            group = group if group else "Other"
-        # Replace group-title without touching tvg-id, tvg-logo or display name.
-        label = country + " | " + group
-        if 'group-title="' in line:
-            line = re.sub(r'group-title="[^"]*"', 'group-title="' + label + '"', line, count=1)
-        else:
-            head, sep, tail = line.partition(",")
-            line = head + ' group-title="' + label + '"' + sep + tail
-        items.append((country, group, line, extras, url))
-    return items
-
-
-def confirmed_missing(entry):
-    # Only definitive HTTP failures count; timeouts and access restrictions do not.
+    temp = tempfile.NamedTemporaryFile(dir=DATA, delete=False)
     try:
-        req = urllib.request.Request(entry[4], headers={"User-Agent": "Mozilla/5.0", "Range": "bytes=0-1023"})
-        with urllib.request.urlopen(req, timeout=5) as response:
-            return False
-    except HTTPError as exc:
-        return exc.code in (404, 410)
-    except Exception:
+        with temp:
+            temp.write(content)
+            temp.flush()
+            os.fsync(temp.fileno())
+        Path(temp.name).replace(path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def valid_url(url):
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
         return False
 
 
-def filter_streams(entries):
-    if os.getenv("VALIDATE_STREAMS", "1") != "1":
-        return entries
-    path = DATA / "stream-failures.json"
+def parse_playlist(content):
+    lines = content.decode("utf-8-sig").splitlines()
+    if not lines or lines[0].split()[0:1] != ["#EXTM3U"]:
+        raise ValueError("Missing EXTM3U header")
+    channels = {}
+    info = None
+    options = []
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        if info is None:
+            if not EXTINF.fullmatch(line):
+                raise ValueError("Expected an EXTINF channel entry")
+            info = line
+        elif line.startswith("#") and not line.startswith(("#EXTINF", "#EXTM3U")):
+            options.append(line)
+        else:
+            attrs = re.match(r'#EXTINF:-?\d+((?:\s+[\w-]+="[^"]*")*)', info)[1]
+            ids = re.findall(r'\s+tvg-id="([^"]*)"', attrs)
+            if len(ids) != 1 or not CHANNEL_ID.fullmatch(ids[0]) or ids[0] in channels:
+                raise ValueError(f"Invalid or duplicate playlist ID: {ids}")
+            if not valid_url(line):
+                raise ValueError(f"Invalid URL for {ids[0]}")
+            channels[ids[0]] = Channel(ids[0], info, tuple(options), line)
+            info, options = None, []
+    if info is not None or not channels:
+        raise ValueError("Incomplete or empty playlist")
+    return channels
+
+
+def render_playlist(channels, urls):
+    lines = ['#EXTM3U x-tvg-url="/guide.xml"']
+    for channel in channels.values():
+        lines.extend((channel.info, *channel.options, urls.get(channel.id, channel.url)))
+    return ("\n".join(lines) + "\n").encode()
+
+
+def cached_playlist(channels):
     try:
-        previous = json.loads(path.read_text())
+        cached = parse_playlist((DATA / "playlist.m3u").read_bytes())
+        return {cid: entry.url for cid, entry in cached.items()
+                if cid in channels and entry.options == channels[cid].options}
     except (OSError, ValueError):
-        previous = {}
-    failures = {}
-    kept = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for index, (entry, missing) in enumerate(zip(entries, pool.map(confirmed_missing, entries)), 1):
-            if index % 50 == 0 or index == len(entries):
-                print(f"stream validation progress: {index}/{len(entries)}", flush=True)
-            url = entry[4]
-            count = previous.get(url, 0) + 1 if missing else 0
-            if count:
-                failures[url] = count
-            if count < 2:
-                kept.append(entry)
-    atomic_write("stream-failures.json", json.dumps(failures).encode())
-    print("stream validation:", len(entries)-len(kept), "repeated HTTP 404/410 failures", flush=True)
-    return kept or entries
+        return {}
 
 
-def apply_cached_failures(entries):
-    if os.getenv("VALIDATE_STREAMS", "1") != "1":
-        return entries
-    try:
-        failures = json.loads((DATA / "stream-failures.json").read_text())
-    except (OSError, ValueError):
-        return entries
-    return [e for e in entries if failures.get(e[4], 0) < 2] or entries
+def update_playlist(channels):
+    streams = json.loads(fetch(STREAMS))
+    if not isinstance(streams, list) or not streams:
+        raise ValueError("No stream records in IPTV-org catalog")
+    candidates = defaultdict(set)
+    for stream in streams:
+        cid = f"{stream.get('channel')}@{stream.get('feed')}"
+        url = stream.get("url")
+        if (cid in channels and valid_url(url) and not channels[cid].options
+                and not stream.get("user_agent") and not stream.get("referrer")):
+            candidates[cid].add(url)
+
+    if not candidates:
+        raise ValueError("No usable exact feed matches in IPTV-org catalog")
+    previous = cached_playlist(channels)
+    urls = dict(previous)
+    for cid, choices in candidates.items():
+        current = previous.get(cid, channels[cid].url)
+        urls[cid] = current if current in choices else min(
+            choices, key=lambda url: (not url.startswith("https://"), url)
+        )
+    atomic_write("playlist.m3u", render_playlist(channels, urls))
+    return {"channels": len(channels), "matched_channels": len(candidates),
+            "replaced_urls": sum(url != channels[cid].url for cid, url in urls.items())}
 
 
-def validation_worker():
-    while True:
-        with LOCK:
-            entries = list(VALIDATION_ENTRIES)
-        if not entries:
-            time.sleep(5)
+def discover_providers(channels):
+    providers = defaultdict(dict)
+    for path in sorted((EPG / "sites").glob("*/*.channels.xml")):
+        site = path.parent.name
+        # These adapters ingest bulk XMLTV feeds and can download very large schedules.
+        if site in {"i.mjh.nz", "epg.iptvx.one"}:
+            continue
+        if not (path.parent / f"{site}.config.js").is_file():
             continue
         try:
-            filter_streams(entries)
-        except Exception as exc:
-            print("stream validation failed:", exc, flush=True)
-        time.sleep(max(60, int(os.getenv("PLAYLIST_INTERVAL_MINUTES", "360")) * 60))
-
-
-def update_playlist():
-    entries = []
-    for country, url in PLAYLIST_SOURCES.items():
-        entries.extend(parse_playlist(fetch(url), country))
-    if not entries:
-        raise ValueError("Both playlists returned no usable channels")
-    seen = set()
-    unique = []
-    for entry in entries:
-        # Deduplicate identical stream URLs within a country only.
-        key = (entry[0], entry[4])
-        if key in seen:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as exc:
+            LOG.warning("Skipping mappings in %s: %s", path.name, exc)
             continue
-        seen.add(key)
-        unique.append(entry)
-    unique.sort(key=lambda e: (
-        list(PLAYLIST_SOURCES).index(e[0]),
-        ORDER.index(e[1]) if e[1] in ORDER else len(ORDER),
-        e[1].casefold(), e[2].split(",")[-1].casefold()
-    ))
-    with LOCK:
-        VALIDATION_ENTRIES[:] = unique
-    unique = apply_cached_failures(unique)
-    output = ["#EXTM3U"]
-    for _, _, info, extras, url in unique:
-        output.extend([info, *extras, url])
-    atomic_write("us-mx.m3u", (chr(10).join(output) + chr(10)).encode())
-    return len(unique)
+        for mapping in root.findall("channel"):
+            cid = mapping.get("xmltv_id")
+            if (cid in channels and mapping.get("site") == site and mapping.get("site_id")
+                    and (mapping.text or "").strip()):
+                existing = providers[site].get(cid)
+                language = "es" if cid.split("@")[0].endswith(".mx") else "en"
+                if existing is None or (existing.get("lang") != language
+                                        and mapping.get("lang") == language):
+                    providers[site][cid] = mapping
+    return providers
 
 
-def grab_compatible_guide(ids):
-    base = Path("/opt/epg")
-    if not ids or not base.is_dir():
-        return None
+def grab_compatible_guide(mappings, workdir, timeout, started):
     selected = ET.Element("channels")
-    seen = set()
-    for path in sorted((base / "sites").glob("*/*.channels.xml")):
-        for channel in ET.parse(path).getroot():
-            cid = channel.get("xmltv_id")
-            if cid in ids and cid not in seen:
-                selected.append(channel)
-                seen.add(cid)
-    print(f"iptv-org guide candidates: {len(seen)}/{len(ids)}", flush=True)
-    if not seen:
-        return None
-    DATA.mkdir(parents=True, exist_ok=True)
-    channels = DATA / "grab.channels.xml"
-    output = DATA / "grab-guide.xml"
+    selected.extend(mappings.values())
+    channels = workdir / "selected.channels.xml"
+    output = workdir / "guide.xml"
     ET.ElementTree(selected).write(channels, encoding="utf-8", xml_declaration=True)
     output.unlink(missing_ok=True)
-    subprocess.run(["npm", "run", "grab", "---", "--channels=" + str(channels),
-                    "--output=" + str(output), "--days=2", "--maxConnections=2"],
-                   cwd=base, check=True, timeout=7200)
-    return output.read_bytes()
-
-
-def update_epg():
-    urls = [u.strip() for u in os.getenv("EPG_URLS", "").split(",") if u.strip()]
-    if not urls and not Path("/opt/epg").is_dir():
-        return "not configured"
-    root = ET.Element("tv", {"generator-info-name": "xLab IPTV EPG"})
-    playlist = DATA / "us-mx.m3u"
-    names = defaultdict(set)
-    ids = set()
-    def norm(value):
-        return re.sub(r"[^\w]", "", value.casefold())
-    if playlist.exists():
-        for line in playlist.read_text().splitlines():
-            if line.startswith("#EXTINF:"):
-                cid = attribute(line, "tvg-id")
-                if cid:
-                    ids.add(cid)
-                    for name in (attribute(line, "tvg-name"), line.rsplit(",", 1)[-1]):
-                        if name:
-                            names[norm(name)].add(cid)
-    channel_ids = set()
-    programme_ids = set()
-    succeeded = 0
-    sources = [(url, None) for url in urls]
-    if os.getenv("IPTV_ORG_GRAB", "1") == "1" and Path("/opt/epg").is_dir():
+    command = ["node", "-r", "@swc-node/register", "scripts/commands/epg/grab.ts",
+               "--channels", str(channels), "--output", str(output), "--days", "3",
+               "--maxConnections", "2", "--timeout", "15000", "--delay", "250"]
+    env = {**os.environ, "DATA_DIR": str(EPG / "temp/data"),
+           "CURR_DATE": started.strftime("%Y-%m-%dT00:00:00Z")}
+    with subprocess.Popen(command, cwd=EPG, env=env, start_new_session=True) as process:
         try:
-            guide = grab_compatible_guide(ids)
-            if guide:
-                sources.insert(0, ("iptv-org", guide))
-        except Exception as exc:
-            print("iptv-org grab failed:", exc, flush=True)
-    for url, local in sources:
+            result = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+        if result:
+            raise subprocess.CalledProcessError(result, command)
+    with output.open("rb") as handle:
+        return handle.read(MAX_GUIDE + 1)
+
+
+def xmltv_time(value):
+    if not TIMESTAMP.fullmatch(value):
+        raise ValueError("Invalid XMLTV timestamp")
+    if len(value) == 14:
+        value += " +0000"
+    return datetime.strptime(value, "%Y%m%d%H%M%S %z").astimezone(timezone.utc)
+
+
+def read_programmes(content, ids, start, end):
+    if len(content) > MAX_GUIDE:
+        raise ValueError("XMLTV output exceeds the size limit")
+    root = ET.fromstring(content)
+    if root.tag != "tv":
+        raise ValueError("Expected an XMLTV tv element")
+    declared = {element.get("id") for element in root.findall("channel")}
+    programmes = defaultdict(dict)
+    for entry in root.findall("programme"):
+        cid = entry.get("channel")
+        if cid not in ids or cid not in declared:
+            continue
+        if not any((title.text or "").strip() for title in entry.findall("title")):
+            continue
         try:
-            source = ET.fromstring(local if local is not None else fetch(url))
-            if source.tag != "tv":
-                raise ValueError("Not an XMLTV document")
-            mapping = {}
-            for channel in source.findall("channel"):
-                old = channel.get("id")
-                if old in ids:
-                    mapping[old] = old
-                    continue
-                candidates = set()
-                for name in channel.findall("display-name"):
-                    candidates.update(names.get(norm(name.text or ""), set()))
-                if len(candidates) == 1:
-                    mapping[old] = next(iter(candidates))
-            for child in source:
-                cid = child.get("id") if child.tag == "channel" else child.get("channel")
-                if not cid:
-                    continue
-                if ids:
-                    if cid not in mapping:
-                        continue
-                    cid = mapping[cid]
-                    child.set("id" if child.tag == "channel" else "channel", cid)
-                if child.tag == "channel":
-                    if cid in channel_ids:
-                        continue
-                    channel_ids.add(cid)
-                elif child.tag == "programme":
-                    key = (cid, child.get("start"), child.get("stop"))
-                    if key in programme_ids:
-                        continue
-                    programme_ids.add(key)
-                else:
-                    continue
-                root.append(child)
-            succeeded += 1
-        except Exception as exc:
-            print("EPG source failed:", urlsplit(url).hostname, exc, flush=True)
-    if not succeeded or not programme_ids:
-        raise ValueError("No usable XMLTV programme data; keeping previous guide")
-    atomic_write("guide.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
-    matched = len({key[0] for key in programme_ids} & ids)
-    return f"{len(channel_ids)} channels, {len(programme_ids)} programmes; {matched}/{len(ids)} playlist IDs matched"
+            begins = xmltv_time(entry.get("start", ""))
+            ends = xmltv_time(entry.get("stop", ""))
+        except ValueError:
+            continue
+        if begins < ends and ends > start and begins < end:
+            # Equivalent offsets and repeated entries describe the same airing.
+            programmes[cid].setdefault(begins, entry)
+    return programmes
 
 
-def worker():
-    next_playlist = 0
-    next_epg = 0
-    while True:
-        now = time.monotonic()
-        for name, due, interval, fn in [
-            ("playlist", next_playlist, max(1, int(os.getenv("PLAYLIST_INTERVAL_MINUTES", "360"))) * 60, update_playlist),
-            ("epg", next_epg, max(720 if Path("/opt/epg").is_dir() and os.getenv("IPTV_ORG_GRAB", "1") == "1" else 1, int(os.getenv("EPG_INTERVAL_MINUTES", "30"))) * 60, update_epg),
-        ]:
-            if now < due:
-                continue
+def guide_xml(channels, programmes):
+    root = ET.Element("tv", {"generator-info-name": "XLab IPTV EPG"})
+    for cid, channel in channels.items():
+        if cid not in programmes:
+            continue
+        element = ET.SubElement(root, "channel", {"id": cid})
+        name = re.sub(r'^#EXTINF:-?\d+(?:\s+[\w-]+="[^"]*")*,', "", channel.info)
+        ET.SubElement(element, "display-name").text = name
+    for cid in channels:
+        schedule = programmes.get(cid, {})
+        root.extend(schedule[slot] for slot in sorted(schedule))
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def load_guide():
+    with gzip.open(DATA / "guide.xml.gz", "rb") as handle:
+        return handle.read(MAX_GUIDE + 1)
+
+
+def cache_programmes(channels, started, end):
+    try:
+        path = DATA / "guide.xml.gz"
+        if path.exists():
+            content = load_guide()
+        else:
+            with (DATA / "guide.xml").open("rb") as handle:
+                content = handle.read(MAX_GUIDE + 1)
+        return read_programmes(content, channels, started, end)
+    except (OSError, ValueError, ET.ParseError, EOFError):
+        return {}
+
+
+def coverage(channels, programmes):
+    return {"selected_channels": len(channels), "covered_channels": len(programmes),
+            "programmes": sum(len(slots) for slots in programmes.values()),
+            "missing_channel_ids": [cid for cid in channels if cid not in programmes]}
+
+
+def publish_guide(channels, programmes):
+    output = guide_xml(channels, programmes)
+    if len(output) > MAX_GUIDE:
+        raise ValueError("Merged XMLTV exceeds the size limit")
+    atomic_write("guide.xml.gz", gzip.compress(output, mtime=0))
+
+
+def update_epg(channels):
+    started = now()
+    end = started.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3)
+    providers = discover_providers(channels)
+    mapped = set().union(*(mapping.keys() for mapping in providers.values()))
+    LOG.info("EPG discovery: %s providers, %s/%s exact feed IDs",
+             len(providers), len(mapped), len(channels))
+    attempts = defaultdict(int)
+    programmes = {}
+    cached = cache_programmes(channels, started, end)
+    published = bool(cached)
+    deadline = time.monotonic() + GRAB_BUDGET
+    with tempfile.TemporaryDirectory() as directory:
+        while providers:
+            eligible = {site: {cid: mapping for cid, mapping in entries.items()
+                               if cid not in programmes and attempts[cid] < MAX_PROVIDER_ATTEMPTS}
+                        for site, entries in providers.items()}
+            site = max(eligible, key=lambda name: (len(eligible[name]), name))
+            batch = eligible[site]
+            remaining = deadline - time.monotonic()
+            if not batch or remaining <= 0:
+                break
+            del providers[site]
+            for cid in batch:
+                attempts[cid] += 1
+            LOG.info("Grabbing three days from %s for %s selected channels", site, len(batch))
             try:
-                result = fn()
-                with LOCK:
-                    STATUS[name] = {"at": datetime.now(timezone.utc).isoformat(), "result": result}
-                    STATUS["errors"].pop(name, None)
-                print(name, result, flush=True)
-            except Exception as exc:
-                with LOCK:
-                    STATUS["errors"][name] = str(exc)
-                print(name, "failed:", exc, flush=True)
-            if name == "playlist":
-                next_playlist = now + interval
-            else:
-                next_epg = now + interval
-        time.sleep(5)
+                timeout = min(remaining, 90 + 50 * len(batch))
+                xml = grab_compatible_guide(batch, Path(directory), timeout, started)
+                programmes.update(read_programmes(xml, batch, started, end))
+            except (OSError, subprocess.SubprocessError, ValueError, ET.ParseError) as exc:
+                LOG.warning("EPG provider %s failed: %s", site, exc)
+            if programmes and not published:
+                publish_guide(channels, programmes)
+                published = True
+                LOG.info("Initial guide available with %s channels; discovery continues", len(programmes))
+
+    if not programmes:
+        raise ValueError(f"No usable schedules from {len(mapped)} mapped channels")
+    fresh = set(programmes)
+    for cid, schedule in cached.items():
+        programmes.setdefault(cid, schedule)
+    stats = coverage(channels, programmes)
+    stats.update(mapped_channels=len(mapped), fresh_channels=len(fresh),
+                 cached_channels=len(programmes) - len(fresh),
+                 no_mapping_ids=[cid for cid in channels if cid not in mapped])
+    publish_guide(channels, programmes)
+    return stats
 
 
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(DATA), **kwargs)
+def initialize(channels):
+    DATA.mkdir(parents=True, exist_ok=True)
+    atomic_write("playlist.m3u", render_playlist(channels, cached_playlist(channels)))
+    started = now()
+    programmes = cache_programmes(channels, started, started + timedelta(days=3))
+    if not (DATA / "guide.xml.gz").exists():
+        publish_guide(channels, programmes)
+    stats = coverage(channels, programmes)
+    return {
+        "ready": True,
+        "playlist": {"state": "initializing", "channels": len(channels)},
+        "epg": {"state": "initializing", **stats},
+    }
+
+
+def refresh(status, name, action, channels):
+    with LOCK:
+        status[name] = {**status[name], "refreshing": True}
+    try:
+        result = action(channels)
+        state = "partial" if name == "epg" and result["fresh_channels"] < len(channels) else "success"
+        with LOCK:
+            status[name] = {"state": state, "refreshing": False, "updated_at": now().isoformat(),
+                            **result}
+        LOG.info("%s: %s", name, json.dumps(result))
+        return REFRESH
+    except Exception as exc:
+        with LOCK:
+            status[name] = {**status[name], "state": "error", "refreshing": False,
+                            "error": str(exc), "failed_at": now().isoformat()}
+        LOG.exception("%s update failed, retaining published output", name)
+        return RETRY
+
+
+def worker(status, name, action, channels):
+    while True:
+        started = time.monotonic()
+        interval = refresh(status, name, action, channels)
+        delay = interval - (time.monotonic() - started) if interval == REFRESH else interval
+        time.sleep(max(0, delay))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.serve_output(send_body=False)
 
     def do_GET(self):
-        if self.path.split("?")[0] == "/health.json":
-            with LOCK:
-                body = json.dumps(STATUS).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        self.serve_output(send_body=True)
+
+    def serve_output(self, send_body):
+        route = self.path.partition("?")[0]
+        try:
+            if route == "/health.json":
+                with LOCK:
+                    body = json.dumps(self.server.status).encode()
+                mime = "application/json"
+            elif route in ("/playlist.m3u", "/us-mx.m3u"):
+                body = (DATA / "playlist.m3u").read_bytes()
+                host = self.headers.get("Host", "")
+                if HOST.fullmatch(host):
+                    body = body.replace(b'x-tvg-url="/guide.xml"',
+                                        f'x-tvg-url="http://{host}/guide.xml"'.encode(), 1)
+                mime = "audio/x-mpegurl"
+            elif route == "/guide.xml":
+                body = load_guide()
+                mime = "application/xml"
+            elif route == "/guide.xml.gz":
+                body = (DATA / "guide.xml.gz").read_bytes()
+                mime = "application/gzip"
+            else:
+                self.send_error(404)
+                return
+        except (OSError, EOFError):
+            LOG.exception("Unable to read %s", route)
+            self.send_error(503)
             return
-        super().do_GET()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if send_body:
+            self.wfile.write(body)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    channels = parse_playlist(MASTER.read_bytes())
+    status = initialize(channels)
+    LOG.info("Ready to serve %s selected channels", len(channels))
+    with ThreadingHTTPServer(("0.0.0.0", 8080), Handler) as server:
+        server.status = status
+        for name, action in (("playlist", update_playlist), ("epg", update_epg)):
+            threading.Thread(target=worker, args=(status, name, action, channels), daemon=True).start()
+        server.serve_forever()
 
 
 if __name__ == "__main__":
-    DATA.mkdir(parents=True, exist_ok=True)
-    # A valid but empty XMLTV document is served until a feed is configured.
-    if not (DATA / "guide.xml").exists():
-        atomic_write("guide.xml", b'<?xml version="1.0" encoding="UTF-8"?><tv/>')
-    threading.Thread(target=worker, daemon=True).start()
-    threading.Thread(target=validation_worker, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    main()

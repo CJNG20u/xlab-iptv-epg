@@ -1,50 +1,44 @@
-# xLab IPTV EPG
+# XLab IPTV EPG
 
-Self-hosted USA + Mexico IPTV playlist organizer and XMLTV guide aggregator for Docker / Proxmox.
+Deploy the curated 200-channel USA and Mexico playlist, including Tampa Bay local stations, and its XMLTV guide from a single Docker Compose stack.
 
-## Features
-- Downloads the [iptv-org](https://github.com/iptv-org/iptv) US and MX country playlists.
-- Groups channels as `USA | News`, `Mexico | Kids`, etc., preserving logos and tvg-id values.
-- Refreshes playlists every 6 hours and XMLTV every 30 minutes.
-- Includes USA and Latino/Mexico community XMLTV feed defaults, and supports custom XMLTV URLs; keeps the last successful output on failure.
-- Serves `/us-mx.m3u`, `/guide.xml` and `/health.json` on port 8080.
+## Deploy with Dockge
 
-**Important:** The iptv-org/epg repository is a *guide grabber*, not a universal ready-made XMLTV URL. Add authorized XMLTV feed URLs to `EPG_URLS` in `.env` to populate guide.xml. Without them, the playlist works but the guide remains empty. Some channels will lack schedule data even with feeds configured. The project does not bypass geo restrictions or verify stream availability.
+1. Clone the repository into a new directory under Dockge’s configured stacks directory, for example `/opt/stacks/xlab-iptv-epg`.
 
-## Install
+   ```bash
+   git clone https://github.com/CJNG20u/xlab-iptv-epg.git /opt/stacks/xlab-iptv-epg
+   ```
+
+2. In Dockge, scan the stacks directory, open **xlab-iptv-epg**, and click **Deploy**.
+
+On an existing Docker-enabled Proxmox LXC, use the LXC’s LAN address for the endpoints below. Keep Docker and the LXC configured to start at boot. The container uses Docker’s `unless-stopped` restart policy.
+
+## Deploy with Docker Compose
+
+From the cloned repository, run:
 
 ```bash
-git clone https://github.com/CJNG20u/xlab-iptv-epg.git
-cd xlab-iptv-epg
-cp .env.example .env
-# edit .env to configure EPG_URLS
 docker compose up -d --build
 ```
 
-Open `http://YOUR-LXC-IP:8080/us-mx.m3u` and `http://YOUR-LXC-IP:8080/guide.xml`.
+Both deployment methods use the included defaults and create the persistent data volume automatically.
 
-## Operations
+## Player and health URLs
 
-```bash
-docker compose logs -f
-docker compose pull && docker compose up -d --build
-docker compose down
-```
+| Output | URL |
+| --- | --- |
+| M3U playlist | `http://YOUR-LXC-IP:8080/playlist.m3u` |
+| XMLTV guide | `http://YOUR-LXC-IP:8080/guide.xml` |
+| Compressed XMLTV guide | `http://YOUR-LXC-IP:8080/guide.xml.gz` |
+| Health and coverage | `http://YOUR-LXC-IP:8080/health.json` |
 
-Data is stored in a named Docker volume. Use an unprivileged LXC with nesting enabled, or a small VM for stronger Docker compatibility. Keep port 8080 on a trusted LAN unless you add authentication.
+The M3U advertises the guide URL on the host and port used to fetch it. The playlist is ready at startup. On a fresh volume, the guide serves an empty XMLTV document while schedule retrieval runs in the background.
 
-## Configuration
+The playlist refresh uses exact IPTV-org channel and feed IDs and retains the prior URL when a usable catalog match is unavailable. The original selection, metadata, and order come from `XLab-USA-Mexico-Tampa.m3u`. Stream listings are unverified for playback.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PORT` | `8080` | Web server port inside container |
-| `PLAYLIST_INTERVAL_MINUTES` | `360` | Playlist refresh |
-| `EPG_INTERVAL_MINUTES` | `30` | EPG check interval |
-| `EPG_URLS` | empty | Comma-separated XMLTV or XMLTV.gz URLs |
-| `REQUEST_TIMEOUT_SECONDS` | `90` | HTTP request timeout |
+The official IPTV-org grabber discovers providers from its bundled catalog and requests the current UTC date and the next two dates for selected feeds with exact mappings. Available schedules depend on provider reachability and coverage. Health and logs report mapped, freshly covered, cached, and missing feeds. The EPG state is `initializing`, `success`, `partial`, or `error`, and `refreshing` indicates an update in progress. Docker health checks playlist readiness so temporary provider outages leave the service available.
 
-The default guide feeds come from [EPGTalk](https://epgtalk.com/) and are independent of iptv-org/epg. EPG feeds may impose rate limits or require less frequent downloads. The EPG interval is a check schedule, not permission to poll a provider faster than its terms allow. This is a starting implementation; direct iptv-org/epg grabber configuration and provider-specific minimum refresh intervals are future improvements.
+Playlist and guide refresh independently every 12 hours. Failed refreshes keep the last published output and retry after 15 minutes. The Docker volume retains the outputs across container restarts.
 
-## Sources and attribution
-
-Channel metadata and publicly listed streams: [iptv-org/iptv](https://github.com/iptv-org/iptv). EPG source integration is configurable and independent. Respect upstream licenses and provider terms.
+Stream catalog and EPG adapters are provided by [IPTV-org IPTV](https://github.com/iptv-org/iptv) and [IPTV-org EPG](https://github.com/iptv-org/epg).

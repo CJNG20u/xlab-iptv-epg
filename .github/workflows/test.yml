@@ -11,6 +11,36 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
-      - run: cp .env.example .env
       - run: docker compose config -q
-      - run: docker build -t xlab-iptv-epg:test .
+      - run: docker compose up -d --build --wait --wait-timeout 60
+      - name: Verify clean deployment
+        run: |
+          python - <<'PY'
+          import gzip
+          import json
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          import app
+
+          def get(path):
+              with urllib.request.urlopen("http://127.0.0.1:8080" + path, timeout=5) as response:
+                  return response.read()
+
+          data = get("/playlist.m3u")
+          assert b'x-tvg-url="http://127.0.0.1:8080/guide.xml"' in data
+          master = app.parse_playlist(app.MASTER.read_bytes())
+          published = app.parse_playlist(data)
+          assert len(master) == 200 and list(master) == list(published)
+          assert all(master[cid].info == published[cid].info for cid in master)
+
+          for data in (get("/guide.xml"), gzip.decompress(get("/guide.xml.gz"))):
+              root = ET.fromstring(data)
+              assert root.tag == "tv"
+              assert all(el.get("channel") in master for el in root.findall("programme"))
+          assert json.loads(get("/health.json"))["ready"]
+          PY
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

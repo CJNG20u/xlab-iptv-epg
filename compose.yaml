@@ -1,16 +1,20 @@
 services:
   iptv-epg:
     build: .
+    init: true
     restart: unless-stopped
     ports:
-      - "${PORT:-8080}:8080"
-    env_file:
-      - .env
+      - "8080:8080"
+    environment:
+      DATA_DIR: /data
+      REFRESH_SECONDS: "43200"
+      RETRY_SECONDS: "900"
+      NODE_OPTIONS: --max-old-space-size=1536
     volumes:
       - data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health.json', timeout=5)"]
-      interval: 1m
+      test: ["CMD", "python", "-c", "import json, urllib.request; h = json.load(urllib.request.urlopen('http://127.0.0.1:8080/health.json', timeout=5)); assert h['ready']"]
+      interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
