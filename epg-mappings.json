@@ -36,6 +36,30 @@
     "evidence": "Canal 5 (XHGC) Mexico City, MX — XHGC is the Mexico City origin of the national feed."
   },
   {
+    "channel": "CartoonNetwork.us@West",
+    "site": "ontvtonight.com",
+    "site_id": "us#69045179/cartoon-network-west",
+    "evidence": "On TV Tonight identifies the US West feed; TVPassport supplies the Pacific feed as primary."
+  },
+  {
+    "channel": "Charge.us@SD",
+    "site": "tvinsider.com",
+    "site_id": "charge",
+    "evidence": "TV Insider lists the national Charge! network."
+  },
+  {
+    "channel": "Cinemax.us@West",
+    "site": "ontvtonight.com",
+    "site_id": "us#69035783/cinemax-west",
+    "evidence": "On TV Tonight identifies the US West feed; TVPassport supplies the Pacific feed as primary."
+  },
+  {
+    "channel": "CinemaxClassics.us@East",
+    "site": "ontvtonight.com",
+    "site_id": "us#69050054/cinemax-classics-east",
+    "evidence": "The provider explicitly labels Cinemax Classics East."
+  },
+  {
     "channel": "CinemaxClassics.us@East",
     "site": "tvpassport.com",
     "site_id": "5-star-max--eastern/636",
@@ -43,9 +67,21 @@
   },
   {
     "channel": "CinemaxHits.us@East",
+    "site": "ontvtonight.com",
+    "site_id": "us#69046789/cinemax-hits-east",
+    "evidence": "The provider explicitly labels Cinemax Hits East."
+  },
+  {
+    "channel": "CinemaxHits.us@East",
     "site": "tvpassport.com",
     "site_id": "moremax-eastern/634",
     "evidence": "Cinemax Hits Eastern — MoreMax was renamed Cinemax Hits; explicitly Eastern."
+  },
+  {
+    "channel": "Comet.us@SD",
+    "site": "tvinsider.com",
+    "site_id": "comet",
+    "evidence": "TV Insider lists the national Comet network."
   },
   {
     "channel": "FNX.us@SD",
@@ -114,36 +150,6 @@
     "evidence": "Outlaw (WGGS-TV2) Greenville, SC — Provider title identifies WGGS-TV2 Outlaw; the historical slug remains Scripps News."
   },
   {
-    "channel": "PBS.us@KETS",
-    "site": "tvpassport.com",
-    "site_id": "pbs-kets-arkansas-hd/9305",
-    "evidence": "PBS (KETS) Arkansas HD — The stream path is ketsdt, the primary KETS signal."
-  },
-  {
-    "channel": "PBS.us@KQED",
-    "site": "ontvtonight.com",
-    "site_id": "us#69049985/kqed-plus",
-    "evidence": "KQED Plus — KQED Plus fallback for the selected kqeddt2 stream."
-  },
-  {
-    "channel": "PBS.us@KQED",
-    "site": "tvpassport.com",
-    "site_id": "pbs-plus-kqed2-san-jose-ca/6513",
-    "evidence": "PBS Plus (KQED2) San Jose, CA — The selected stream path is kqeddt2, which is KQED Plus."
-  },
-  {
-    "channel": "PBS.us@KVIE",
-    "site": "ontvtonight.com",
-    "site_id": "us#69025408/kvie2",
-    "evidence": "KVIE2 — KVIE2 fallback for the selected kviedt2 stream."
-  },
-  {
-    "channel": "PBS.us@KVIE",
-    "site": "tvpassport.com",
-    "site_id": "pbs-encore-kvie2-sacramento-calif/6338",
-    "evidence": "PBS Encore (KVIE2) Sacramento, Calif. — The selected stream path is kviedt2, which is KVIE Encore."
-  },
-  {
     "channel": "ReelzFamousInfamous.us@HD",
     "site": "xumo.tv",
     "site_id": "100#99991368",
@@ -166,30 +172,6 @@
     "site": "tvguide.com",
     "site_id": "9200004316",
     "evidence": "Syfy — Upstream Syfy.us@East is the same East US feed with different capitalization."
-  },
-  {
-    "channel": "TVSFlashbackNetwork.us@SD",
-    "site": "watchyour.tv",
-    "site_id": "815",
-    "evidence": "TVS Flashback Network — Same TVS-owned Flashback linear service."
-  },
-  {
-    "channel": "TVSPetParadeNetwork.us@SD",
-    "site": "watchyour.tv",
-    "site_id": "834",
-    "evidence": "Pet Parade Network — Same TVS-owned Pet Parade linear service."
-  },
-  {
-    "channel": "TVSTalkNetwork.us@SD",
-    "site": "watchyour.tv",
-    "site_id": "846",
-    "evidence": "TVS Talk Network — Same TVS-owned Talk linear service."
-  },
-  {
-    "channel": "TVSVintageNetwork.us@SD",
-    "site": "watchyour.tv",
-    "site_id": "849",
-    "evidence": "TVS Vintage Network — Same TVS-owned Vintage linear service."
   },
   {
     "channel": "XEJTDT.mx@SD",

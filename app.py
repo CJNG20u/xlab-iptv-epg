@@ -36,17 +36,29 @@ PRIORITY_FEEDS = {"Fox.us@WTVT", "ABC.us@WWSB"}
 # TV Azteca and Samsung identify this OTT feed as Azteca Uno delayed by one hour.
 AZTECA_DELAYED = "AztecaUno.mx@Plus1"
 AZTECA_NATIONAL = "AztecaUno.mx@SD"
-PROVIDER_PRIORITY = {"tvpassport.com": 0, "gatotv.com": 0, "roku-local": 0,
+PROVIDER_PRIORITY = {"tvpassport.com": 0, "gatotv.com": 0, "roku-local": 0, "fnx.org": 0,
                      "capital21.cdmx.gob.mx": 0, "tvcuatro.tv": 0, "epgshare-mx1": 0,
                      "ontvtonight.com": 1,
                      "mi.tv": 1, "tvtv.us": 3}
 BULK_PROVIDERS = {"i.mjh.nz", "epg.iptvx.one", "epgshare01.online"}
+# These upstream IDs point at international schedules, despite their USA feed IDs.
+WRONG_USA_MAPPINGS = {
+    ("CartoonNetwork.us@West", "mi.tv", "cl#cartoon-network"),
+    ("CartoonNetwork.us@West", "gatotv.com", "cartoon_network_pacifico"),
+    ("FoodNetwork.us@East", "chaines-tv.orange.fr", "90406"),
+    ("HGTV.us@East", "web.magentatv.de", "3583"),
+}
 CHANNEL_ID = re.compile(r"[A-Za-z0-9_-]+\.[a-z]{2}@[A-Za-z0-9_-]+")
 EXTINF = re.compile(r'#EXTINF:-?\d+(?:\s+[\w-]+="[^"]*")*,\s*\S.*')
 HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?")
 TIMESTAMP = re.compile(r"\d{14}(?: [+-]\d{4})?")
 NETWORK_FAILURE = re.compile(r"ERR:.*(?:timed?\s*out|timeout|ENOTFOUND|EAI_AGAIN|ECONN|status code 429)",
                              re.IGNORECASE)
+XMLTV_PROGRAMME_ORDER = {tag: index for index, tag in enumerate(
+    "title sub-title desc credits date category keyword language orig-language length icon url "
+    "country episode-num video audio previously-shown premiere last-chance new subtitles rating "
+    "star-rating review image".split()
+)}
 LOG = logging.getLogger("xlab")
 LOCK = threading.Lock()
 
@@ -130,7 +142,7 @@ def parse_playlist(content):
 
 
 def render_playlist(channels, urls):
-    lines = ['#EXTM3U x-tvg-url="/guide.xml"']
+    lines = ['#EXTM3U x-tvg-url="/guide.xml" url-tvg="/guide.xml"']
     for channel in channels.values():
         lines.extend((channel.info, *channel.options, urls.get(channel.id, channel.url)))
     return ("\n".join(lines) + "\n").encode()
@@ -199,6 +211,8 @@ def discover_providers(channels):
             for cid in targets:
                 if cid not in channels:
                     continue
+                if (cid, site, key) in WRONG_USA_MAPPINGS:
+                    continue
                 existing = providers[site].get(cid)
                 language = "es" if cid.split("@")[0].endswith(".mx") else "en"
                 if existing is None or (existing.get("lang") != language
@@ -213,18 +227,20 @@ def discover_providers(channels):
     return providers
 
 
-def grab_compatible_guide(mappings, workdir, timeout, started):
+def grab_compatible_guide(mappings, workdir, timeout, started, *, usa=False):
     selected = ET.Element("channels")
     selected.extend(mappings.values())
     channels = workdir / "selected.channels.xml"
     output = workdir / "guide.xml"
     ET.ElementTree(selected).write(channels, encoding="utf-8", xml_declaration=True)
     output.unlink(missing_ok=True)
+    # The previous US listings date can still be on air after midnight UTC.
+    first_date = started - timedelta(days=1) if usa else started
     command = ["node", "-r", "@swc-node/register", "scripts/commands/epg/grab.ts",
-               "--channels", str(channels), "--output", str(output), "--days", "3",
+               "--channels", str(channels), "--output", str(output), "--days", "4" if usa else "3",
                "--maxConnections", "2", "--timeout", "15000", "--delay", "250"]
     env = {**os.environ, "DATA_DIR": str(EPG / "temp/data"),
-           "CURR_DATE": started.strftime("%Y-%m-%dT00:00:00Z")}
+           "CURR_DATE": first_date.strftime("%Y-%m-%dT00:00:00Z")}
     log_path = workdir / "provider.log"
     with log_path.open("wb") as log, log_path.open(errors="replace") as progress:
         with subprocess.Popen(command, cwd=EPG, env=env, start_new_session=True,
@@ -312,7 +328,24 @@ def guide_xml(channels, programmes):
         ET.SubElement(element, "display-name").text = name
     for cid in channels:
         schedule = programmes.get(cid, {})
-        root.extend(schedule[slot] for slot in sorted(schedule))
+        for slot in sorted(schedule):
+            programme = schedule[slot]
+            for extension in programme.findall("series-id"):
+                programme.remove(extension)
+            for rating in programme.findall("rating"):
+                if rating.find("value") is not None:
+                    continue
+                value = (rating.text or "").strip()
+                if value:
+                    rating.text = None
+                    element = ET.Element("value")
+                    element.text = value
+                    rating.insert(0, element)
+                else:
+                    programme.remove(rating)
+            programme[:] = sorted(programme, key=lambda entry:
+                                  XMLTV_PROGRAMME_ORDER.get(entry.tag, len(XMLTV_PROGRAMME_ORDER)))
+            root.append(programme)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
@@ -344,6 +377,11 @@ def schedule_days(schedule, started):
             if any(slot < midnight + timedelta(days=day + 1)
                    and xmltv_time(entry.get("stop")) > max(started, midnight + timedelta(days=day))
                    for slot, entry in schedule.items())}
+
+
+def has_current_programme(schedule, started):
+    return any(slot <= started < xmltv_time(entry.get("stop"))
+               for slot, entry in schedule.items())
 
 
 def merge_schedule(primary, fallback):
@@ -384,8 +422,7 @@ def coverage(channels, programmes, started):
         return {
             "selected_channels": len(selected), "covered_channels": covered,
             "coverage_percent": round(100 * covered / max(1, len(selected)), 1),
-            "current_channels": sum(any(slot <= started < xmltv_time(entry.get("stop"))
-                                        for slot, entry in programmes.get(cid, {}).items())
+            "current_channels": sum(has_current_programme(programmes.get(cid, {}), started)
                                     for cid in selected),
             "future_channels": sum(any(slot > started for slot in programmes.get(cid, {}))
                                    for cid in selected),
@@ -450,6 +487,7 @@ def update_epg(channels):
              len(providers), len(mapped), len(channels))
     preferred, failures = provider_history()
     preferred = {cid: entry for cid, entry in preferred.items() if cid in channels}
+    usa_ids = {cid for cid, channel in channels.items() if 'group-title="USA | ' in channel.info}
     programmes = {}
     cached = cache_programmes(channels, started, end)
     initial = not cached
@@ -469,7 +507,11 @@ def update_epg(channels):
                 not bool(batches[name].keys() & PRIORITY_FEEDS),
                 PROVIDER_PRIORITY.get(name, 2), -len(batches[name]), name,
             ))
-            ordered = sorted(batches[site], key=lambda cid: (cid not in PRIORITY_FEEDS, cid))
+            candidates = batches[site].keys()
+            usa = site not in regional_epg.SOURCES and bool(candidates & usa_ids)
+            if usa:
+                candidates = candidates & usa_ids
+            ordered = sorted(candidates, key=lambda cid: (cid not in PRIORITY_FEEDS, cid))
             batch = {cid: providers[site].pop(cid) for cid in ordered}
             LOG.info("Grabbing three days from %s for %s selected channels", site, len(batch))
             log.unlink(missing_ok=True)
@@ -480,12 +522,16 @@ def update_epg(channels):
                 if site in regional_epg.SOURCES:
                     xml = regional_epg.grab(site, batch, fetch, started)
                 else:
-                    xml = grab_compatible_guide(batch, workdir, timeout, started)
+                    xml = grab_compatible_guide(batch, workdir, timeout, started, usa=usa)
                 fresh = read_programmes(xml, batch, started, end)
             except (OSError, subprocess.SubprocessError, ValueError, ET.ParseError) as exc:
                 not_found = int(isinstance(exc, HTTPError) and exc.code == 404)
                 if isinstance(exc, ProviderUnavailable):
-                    providers[site].clear()
+                    if usa:
+                        providers[site] = {cid: mapping for cid, mapping in providers[site].items()
+                                           if cid not in usa_ids}
+                    else:
+                        providers[site].clear()
                     unavailable.append(site)
                 LOG.warning("EPG provider %s failed: %s", site, exc)
 
@@ -504,7 +550,9 @@ def update_epg(channels):
                     programmes[cid] = schedule
                 else:
                     merge_schedule(programmes[cid], schedule)
-                if len(schedule_days(programmes[cid], started)) == 3:
+                schedule = programmes[cid]
+                if (len(schedule_days(schedule, started)) == 3
+                        and (cid not in usa_ids or has_current_programme(schedule, started))):
                     pending.discard(cid)
             if initial and fresh:
                 publish_guide(channels, programmes)
@@ -603,8 +651,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = (DATA / "playlist.m3u").read_bytes()
                 host = self.headers.get("Host", "")
                 if HOST.fullmatch(host):
-                    body = body.replace(b'x-tvg-url="/guide.xml"',
-                                        f'x-tvg-url="http://{host}/guide.xml"'.encode(), 1)
+                    header, separator, entries = body.partition(b"\n")
+                    body = (header.replace(b'"/guide.xml"', f'"http://{host}/guide.xml"'.encode())
+                            + separator + entries)
                 mime = "audio/x-mpegurl"
             elif route == "/guide.xml":
                 body = load_guide()

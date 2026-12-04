@@ -43,8 +43,8 @@ class AppTests(unittest.TestCase):
     def test_master_metadata_and_order(self):
         raw = app.MASTER.read_bytes()
         channels = app.parse_playlist(raw)
-        self.assertEqual(len(channels), 107)
-        self.assertEqual(sum('group-title="USA | ' in entry.info for entry in channels.values()), 82)
+        self.assertEqual(len(channels), 84)
+        self.assertEqual(sum('group-title="USA | ' in entry.info for entry in channels.values()), 59)
         self.assertEqual(sum('group-title="Mexico | ' in entry.info for entry in channels.values()), 25)
         self.assertTrue({"Fox.us@WTVT", "ABC.us@WWSB", "LasEstrellas.mx@SD", "Canal5.mx@SD",
                          "AztecaUno.mx@SD", "Azteca7.mx@SD"} <= channels.keys())
@@ -61,7 +61,94 @@ class AppTests(unittest.TestCase):
             ILCECanal15SummaSaberes.mx@SD
         """.split())
         self.assertFalse(removed & channels.keys())
+        self.assertFalse({"PBS.us@KETS", "PBS.us@KQED", "PBS.us@KVIE"} & channels.keys())
+        self.assertFalse(any('group-title="USA | Classic"' in entry.info or cid.startswith("TVS")
+                             for cid, entry in channels.items() if 'group-title="USA | ' in entry.info))
         self.assertEqual(app.render_playlist(channels, {}).splitlines()[1:], raw.splitlines()[1:])
+
+    def test_grabber_includes_previous_listings_date_only_for_usa(self):
+        workdir = app.DATA
+        (workdir / "guide.xml").write_bytes(b"<tv/>")
+        with patch.object(app.subprocess, "Popen") as process, patch.object(
+                app, "wait_for_grabber", return_value=0), patch.object(Path, "unlink"):
+            app.grab_compatible_guide({}, workdir, 1, START, usa=True)
+            command, = process.call_args.args
+            self.assertEqual(command[command.index("--days") + 1], "4")
+            self.assertEqual(process.call_args.kwargs["env"]["CURR_DATE"], "2026-12-02T00:00:00Z")
+            app.grab_compatible_guide({}, workdir, 1, START)
+            command, = process.call_args.args
+            self.assertEqual(command[command.index("--days") + 1], "3")
+            self.assertEqual(process.call_args.kwargs["env"]["CURR_DATE"], "2026-12-03T00:00:00Z")
+
+    def test_xmltv_rating_and_child_order_are_normalized(self):
+        root = ET.fromstring(xml(start="20261202200000 -0500"))
+        programme = root.find("programme")
+        ET.SubElement(programme, "rating").text = "TV-PG"
+        ET.SubElement(programme, "series-id", system="provider").text = "identifier"
+        ET.SubElement(programme, "desc").text = "Original description"
+        parsed = app.select_programmes(root, self.channels, START, START + timedelta(days=3))
+        output = ET.fromstring(app.guide_xml(self.channels, parsed)).find("programme")
+        self.assertEqual([child.tag for child in output], ["title", "desc", "rating"])
+        self.assertEqual(output.findtext("rating/value"), "TV-PG")
+        self.assertEqual(app.xmltv_time(output.get("start")), START + timedelta(hours=1))
+
+    def test_known_international_mapping_is_rejected_for_cartoon_network_west(self):
+        epg = app.DATA / "epg"
+        channels = {"CartoonNetwork.us@West": None}
+        for site, site_id in [("mi.tv", "cl#cartoon-network"),
+                              ("tvpassport.com", "cartoon-network-usa--pacific-feed/1209")]:
+            directory = epg / "sites" / site
+            directory.mkdir(parents=True)
+            (directory / f"{site}.config.js").touch()
+            (directory / f"{site}.channels.xml").write_text(
+                f'<channels><channel site="{site}" site_id="{site_id}" '
+                'xmltv_id="CartoonNetwork.us@West">Cartoon Network</channel></channels>')
+        with patch.object(app, "EPG", epg):
+            providers = app.discover_providers(channels)
+        self.assertEqual(list(providers), ["tvpassport.com"])
+
+    def test_fnx_official_schedule_uses_pacific_date_and_actual_duration(self):
+        page = """<select id="date" value="2026-12-03"></select>
+        <input id="time_zone" value="America/Los_Angeles">
+        <div channel="FNX NAT">
+          <div class='channel-row__block--time schedule-grid__print-only'>
+            <strong>6:30pm</strong>
+          </div>
+          <!-- Screen-only show block -->
+          <a href='/fnx/airlist/4/1/detail'>
+            <div data-duration='1800' class='channel-row__block--program'>
+              <div class='channel-row__block--wrapper'>
+                <div class='channel-row__block--title'>Native Shorts</div>
+              </div>
+            </div>
+          </a>
+        </div>"""
+        start, stop, title, _ = next(regional_epg.events_from_fnx(page, START.date()))
+        self.assertEqual(start, START + timedelta(days=1, hours=2, minutes=30))
+        self.assertEqual(stop - start, timedelta(minutes=30))
+        self.assertEqual(title, "Native Shorts")
+        self.assertFalse(list(regional_epg.events_from_fnx(page, (START + timedelta(days=1)).date())))
+
+    def test_usa_gap_at_measurement_tries_fallback_even_with_three_dates(self):
+        primary = ET.fromstring(xml())
+        airings = primary.find("programme")
+        for day in (4, 5):
+            copy = ET.fromstring(ET.tostring(airings))
+            copy.set("start", f"2026120{day}010000 +0000")
+            copy.set("stop", f"2026120{day}020000 +0000")
+            primary.append(copy)
+        fallback = ET.fromstring(xml(start="20261202233000 +0000"))
+        fallback.find("programme").set("stop", "20261203003000 +0000")
+        providers = {"a.test": {FIRST: ET.Element("channel", site_id="one")},
+                     "b.test": {FIRST: ET.Element("channel", site_id="two")}}
+        with (patch.object(app, "discover_providers", return_value=providers),
+              patch.object(app, "now", return_value=START),
+              patch.object(app, "grab_compatible_guide",
+                           side_effect=[ET.tostring(primary), ET.tostring(fallback)]) as grab):
+            stats = app.update_epg(self.channels)
+        self.assertEqual(grab.call_count, 2)
+        self.assertEqual(stats["by_country"]["USA"]["current_channels"], 1)
+        self.assertEqual(stats["by_country"]["USA"]["three_day_channels"], 1)
 
     def test_reduced_master_prunes_existing_guide_before_upstream_refresh(self):
         old_root = ET.fromstring(xml())
@@ -292,6 +379,7 @@ class AppTests(unittest.TestCase):
 
             playlist = get("/playlist.m3u")
             self.assertIn(f'x-tvg-url="{base}/guide.xml"'.encode(), playlist)
+            self.assertIn(f' url-tvg="{base}/guide.xml"'.encode(), playlist)
             self.assertEqual(app.parse_playlist(playlist), self.channels)
             data = get("/guide.xml")
             self.assertEqual(data, gzip.decompress(get("/guide.xml.gz")))

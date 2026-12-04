@@ -5,7 +5,7 @@ import io
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SOURCES = {
@@ -32,6 +32,7 @@ SOURCES = {
         "https://raw.githubusercontent.com/matthuisman/i.mjh.nz/master/PlutoTV/gb.xml.gz",
         {"Nosey.us@UK": "5dc2ba1a9c91420009db4858"},
     ),
+    "fnx.org": ("https://proweb.myersinfosys.com/fnx/day", {"FNX.us@SD": "FNX NAT"}),
     "capital21.cdmx.gob.mx": (
         "https://www.capital21.cdmx.gob.mx/en-vivo",
         {"Capital21.mx@SD": "https://www.capital21.cdmx.gob.mx/en-vivo#canal"},
@@ -69,6 +70,7 @@ SOURCE_LIMIT = 5 * 1024 * 1024
 XML_LIMIT = 48 * 1024 * 1024
 CDMX = ZoneInfo("America/Mexico_City")
 MONTERREY = ZoneInfo("America/Monterrey")
+PACIFIC = ZoneInfo("America/Los_Angeles")
 JSON_LD = re.compile(r'<script\b[^>]*\btype="application/ld\+json"[^>]*>(.*?)</script>', re.S)
 TV4_SLOT = re.compile(r'<div class="extvs-pro-width[^"]*\botdias (\d{4}-\d{2}-\d{2})"')
 TV4_EVENT = re.compile(r'<h4>\s*([^<]+?)\s*-\s*([^<]+?)\s*</h4>\s*<h3>([^<]+)</h3>')
@@ -78,6 +80,12 @@ MULTIMEDIOS_DAY = re.compile(r'Programación de (\w+) (\d{1,2})</a>')
 MULTIMEDIOS_EVENT = re.compile(
     r'<p class="c-programming__hour">(\d{2}:\d{2})</p>\s*'
     r'<h3 class="c-programming__title">\s*(?:<a[^>]*>)?([^<]+)'
+)
+FNX_EVENT = re.compile(
+    r"channel-row__block--time schedule-grid__print-only'>\s*<strong>([^<]+)</strong>\s*"
+    r"</div>\s*<!-- Screen-only show block -->\s*<a[^>]+>\s*"
+    r"<div data-duration='(\d+)'[^>]+>\s*<div[^>]+>\s*<div class='channel-row__block--title'>"
+    r"([^<]+)</div>"
 )
 WEEKDAYS = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
 
@@ -199,21 +207,44 @@ def select_xmltv(root, identifiers, compressed):
                 entry.clear()
 
 
+def events_from_fnx(page, date):
+    if (f'id="date" value="{date}"' not in page or 'channel="FNX NAT"' not in page
+            or 'id="time_zone" value="America/Los_Angeles"' not in page):
+        return
+    for clock, seconds, title in FNX_EVENT.findall(page):
+        duration = int(seconds)
+        if not 0 < duration <= 12 * 60 * 60:
+            continue
+        try:
+            local = datetime.strptime(f"{date} {clock.strip()}", "%Y-%m-%d %I:%M%p")
+        except ValueError:
+            continue
+        start = local.replace(tzinfo=PACIFIC)
+        if start.utcoffset() != local.replace(tzinfo=PACIFIC, fold=1).utcoffset():
+            continue
+        start = start.astimezone(timezone.utc)
+        yield start, start + timedelta(seconds=duration), html.unescape(title).strip(), None
+
+
 def grab(provider, mappings, download, started):
     url, _ = SOURCES[provider]
-    content = download(url, SOURCE_LIMIT)
+    content = None if provider == "fnx.org" else download(url, SOURCE_LIMIT)
     root = ET.Element("tv")
     for cid in mappings:
         ET.SubElement(root, "channel", id=cid)
     if provider in {"roku-local", "pluto-gb", "epgshare-mx1"}:
         select_xmltv(root, {entry.get("site_id"): cid for cid, entry in mappings.items()}, content)
     else:
-        page = content.decode("utf-8")
+        page = content.decode("utf-8") if content is not None else ""
         for cid, mapping in mappings.items():
             if provider == "tvcuatro.tv":
                 events = events_from_tvcuatro(page)
             elif provider == "multimediostv.com":
                 events = events_from_multimedios(page, mapping.get("site_id"), started)
+            elif provider == "fnx.org":
+                dates = [(started + timedelta(days=day)).date() for day in range(-1, 3)]
+                events = (event for date in dates for event in events_from_fnx(
+                    download(f"{url}?date={date}", SOURCE_LIMIT).decode("utf-8"), date))
             else:
                 events = events_from_json_ld(page, mapping.get("site_id"),
                                             url if provider == "programaciontv.com.mx" else None)
@@ -223,7 +254,7 @@ def grab(provider, mappings, download, started):
                 programme = ET.SubElement(root, "programme", channel=cid,
                                           start=start.strftime("%Y%m%d%H%M%S %z"),
                                           stop=stop.strftime("%Y%m%d%H%M%S %z"))
-                ET.SubElement(programme, "title", lang="es").text = title
+                ET.SubElement(programme, "title", lang="en" if provider == "fnx.org" else "es").text = title
                 if isinstance(description, str) and description:
                     ET.SubElement(programme, "desc", lang="es").text = description
     return ET.tostring(root, encoding="utf-8")
