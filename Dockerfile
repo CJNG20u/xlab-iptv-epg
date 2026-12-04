@@ -8,7 +8,7 @@ RUN git init /opt/epg \
     && HUSKY=0 npm ci --no-audit --no-fund \
     && node -r @swc-node/register scripts/commands/epg/grab.ts --help
 WORKDIR /app
-COPY app.py XLab-USA-Mexico-Tampa.m3u ./
+COPY app.py regional_epg.py epg-mappings.json XLab-USA-Mexico-Tampa.m3u ./
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1
 CMD ["python", "/app/app.py"]

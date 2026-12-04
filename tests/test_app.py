@@ -6,11 +6,12 @@ import unittest
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import app
+import regional_epg
 
 FIRST = "A.us@East"
 SECOND = "B.mx@SD"
@@ -92,6 +93,83 @@ class AppTests(unittest.TestCase):
         self.assertEqual(list(mappings["example.test"]), [FIRST])
         self.assertEqual(mappings["example.test"][FIRST].get("site_id"), "2")
 
+    def test_explicit_override_uses_unmapped_row_without_reassigning_other_feeds(self):
+        epg = app.DATA / "epg"
+        provider = epg / "sites" / "example.test"
+        provider.mkdir(parents=True)
+        (provider / "example.test.config.js").touch()
+        (provider / "example.test.channels.xml").write_text("""
+            <channels>
+              <channel site="example.test" site_id="verified" xmltv_id="">A East</channel>
+              <channel site="example.test" site_id="different" xmltv_id="A.us@West">A West</channel>
+            </channels>""")
+        overrides = app.DATA / "overrides.json"
+        overrides.write_text(json.dumps([
+            {"channel": FIRST, "site": "example.test", "site_id": "verified"}
+        ]))
+        with patch.object(app, "EPG", epg), patch.object(app, "OVERRIDES", overrides):
+            match = app.discover_providers(self.channels)["example.test"][FIRST]
+        self.assertEqual(match.get("xmltv_id"), FIRST)
+        self.assertEqual(match.get("site_id"), "verified")
+
+    def test_cached_mapping_wins_until_provider_has_repeated_404s(self):
+        tvtv = ET.Element("channel", site_id="1")
+        tvpassport = ET.Element("channel", site_id="2")
+        candidates = {"tvtv.us": {FIRST: tvtv}, "tvpassport.com": {FIRST: tvpassport}}
+        remembered = {FIRST: ["tvtv.us", "1"]}
+        self.assertEqual(list(app.next_batches(candidates, {FIRST}, remembered, {})), ["tvtv.us"])
+        self.assertEqual(list(app.next_batches(candidates, {FIRST}, remembered, {"tvtv.us": 3})),
+                         ["tvpassport.com"])
+        self.assertEqual(list(app.next_batches(candidates, {FIRST}, {FIRST: ["tvtv.us", "old"]}, {})),
+                         ["tvpassport.com"])
+
+    def test_regional_adapters_require_dated_events_and_preserve_offsets(self):
+        document = """<script type="application/ld+json">{"@graph":[
+          {"@type":"BroadcastEvent","name":"Wrong service","publishedOn":{"@id":"other"},
+           "startDate":"2026-12-03T23:00:00-06:00","endDate":"2026-12-04T00:00:00-06:00"},
+          {"@type":"BroadcastEvent","name":"Local news","publishedOn":{"@id":"expected"},
+           "startDate":"2026-12-03T23:00:00-06:00","endDate":"2026-12-04T00:00:00-06:00"}
+        ]}</script>"""
+        events = list(regional_epg.events_from_json_ld(document, "expected"))
+        self.assertEqual([row[2] for row in events], ["Local news"])
+        self.assertEqual(events[0][0].astimezone(timezone.utc), START + timedelta(days=1, hours=5))
+        tv4 = ('<div class="extvs-pro-width extvs-cr-end otdias 2026-12-03">'
+               '<h4>11:30 pm - 12:00 am</h4><h3>Arte &amp; Cultura</h3>')
+        start, end, title, _ = next(regional_epg.events_from_tvcuatro(tv4))
+        self.assertEqual(end - start, timedelta(minutes=30))
+        self.assertEqual(title, "Arte & Cultura")
+
+    def test_roku_only_outputs_the_requested_service(self):
+        source = b'<tv><programme channel="listed"><title>News</title></programme><programme channel="different"/></tv>'
+        root = ET.Element("tv")
+        regional_epg.select_xmltv(root, {"listed": FIRST}, gzip.compress(source))
+        self.assertEqual([(entry.get("channel"), entry.findtext("title")) for entry in root],
+                         [(FIRST, "News")])
+
+    def test_coverage_counts_airings_instead_of_channel_definitions(self):
+        parsed = app.read_programmes(xml(), self.channels, START, START + timedelta(days=3))
+        stats = app.coverage(self.channels, parsed, START)
+        self.assertEqual(stats["by_country"]["USA"]["future_channels"], 1)
+        self.assertEqual(stats["by_country"]["Mexico"]["covered_channels"], 0)
+        self.assertEqual(stats["three_day_channels"], 0)
+        stats = app.coverage(self.channels, parsed, START + timedelta(minutes=90))
+        self.assertEqual((stats["current_channels"], stats["future_channels"]), (1, 0))
+        self.assertEqual(app.coverage(self.channels, parsed, START + timedelta(hours=3))
+                         ["covered_channels"], 0)
+
+    def test_azteca_delayed_feed_uses_documented_one_hour_delay(self):
+        national = app.AZTECA_NATIONAL
+        delayed = app.AZTECA_DELAYED
+        end = START + timedelta(days=3)
+        schedules = app.read_programmes(xml(national), {national}, START, end)
+        app.apply_verified_delay(schedules, {national, delayed}, START, end)
+        slot, entry = next(iter(schedules[delayed].items()))
+        self.assertEqual(slot, START + timedelta(hours=2))
+        self.assertEqual(app.xmltv_time(entry.get("stop")), START + timedelta(hours=3))
+        self.assertEqual(entry.findtext("title"), "Morning news")
+        self.assertEqual(entry.get("channel"), delayed)
+        self.assertEqual(next(iter(schedules[national].values())).get("channel"), national)
+
     def test_xmltv_validation_and_deduplication(self):
         root = ET.fromstring(xml())
         root.extend(ET.fromstring(xml(start="20261202200000 -0500")))
@@ -107,7 +185,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(output.find("channel/display-name").text, "A, East")
 
     def test_epg_fallback_partial_and_failed_refresh(self):
-        providers = {"z-failing": {FIRST: None}, "a-working": {FIRST: None}}
+        providers = {"z-failing": {FIRST: ET.Element("channel", {"site_id": "1"})}, "a-working": {FIRST: ET.Element("channel", {"site_id": "1"})}}
         with (patch.object(app, "now", return_value=START),
               patch.object(app, "discover_providers", return_value=providers),
               patch.object(app, "grab_compatible_guide", side_effect=[b"bad XML", xml()]) as grab):
@@ -115,8 +193,10 @@ class AppTests(unittest.TestCase):
         self.assertEqual(grab.call_count, 2)
         self.assertEqual(self.status["epg"]["state"], "partial")
         self.assertEqual(self.status["epg"]["missing_channel_ids"], [SECOND])
+        preferred, _ = app.provider_history()
+        self.assertEqual(preferred[FIRST], ["z-failing", "1"])
         cached = (app.DATA / "guide.xml.gz").read_bytes()
-        with (patch.object(app, "discover_providers", return_value={"failure": {FIRST: None}}),
+        with (patch.object(app, "discover_providers", return_value={"failure": {FIRST: ET.Element("channel", {"site_id": "1"})}}),
               patch.object(app, "grab_compatible_guide", side_effect=OSError("offline")),
               self.assertLogs(app.LOG, "WARNING")):
             self.assertEqual(app.refresh(self.status, "epg", app.update_epg, self.channels), app.RETRY)
@@ -126,7 +206,7 @@ class AppTests(unittest.TestCase):
     def test_partial_refresh_preserves_available_cached_schedule(self):
         with (patch.object(app, "now", return_value=START),
               patch.object(app, "discover_providers", side_effect=[
-                  {"first": {FIRST: None}}, {"second": {SECOND: None}}]),
+                  {"first": {FIRST: ET.Element("channel", {"site_id": "1"})}}, {"second": {SECOND: ET.Element("channel", {"site_id": "2"})}}]),
               patch.object(app, "grab_compatible_guide", side_effect=[xml(), xml(SECOND)])):
             app.update_epg(self.channels)
             stats = app.update_epg(self.channels)

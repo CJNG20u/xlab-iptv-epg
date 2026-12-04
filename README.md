@@ -37,7 +37,11 @@ The M3U advertises the guide URL on the host and port used to fetch it. The play
 
 The playlist refresh uses exact IPTV-org channel and feed IDs and retains the prior URL when a usable catalog match is unavailable. The original selection, metadata, and order come from `XLab-USA-Mexico-Tampa.m3u`. Stream listings are unverified for playback.
 
-The official IPTV-org grabber discovers providers from its bundled catalog and requests the current UTC date and the next two dates for selected feeds with exact mappings. Available schedules depend on provider reachability and coverage. Health and logs report mapped, freshly covered, cached, and missing feeds. The EPG state is `initializing`, `success`, `partial`, or `error`, and `refreshing` indicates an update in progress. Docker health checks playlist readiness so temporary provider outages leave the service available.
+The official IPTV-org grabber requests the current UTC date and the next two dates for selected feeds. Reviewed mappings extend the upstream catalog with exact station, subchannel, and regional feed aliases. The service also reads dated listings from selected broadcasters and size-bounded Roku, Pluto UK, and Mexico-only sources. It retains provider choices that returned valid schedules and moves providers with repeated HTTP 404s behind available alternatives.
+
+The health endpoint reports EPG coverage for USA and Mexico separately. It counts valid current and future programme entries, along with feeds represented on all three UTC dates, feeds with a mapping that returned no programmes, and feeds with no verified mapping. The EPG state is `initializing`, `success`, `partial`, or `error`, and `refreshing` indicates an update in progress. Docker health checks playlist readiness so temporary provider outages leave the service available.
+
+See the [live coverage audit](EPG-COVERAGE.md) for measured results and the findings for each remaining feed.
 
 Playlist and guide refresh independently every 12 hours. Failed refreshes keep the last published output and retry after 15 minutes. The Docker volume retains the outputs across container restarts.
 
