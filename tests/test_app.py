@@ -66,7 +66,7 @@ class AppTests(unittest.TestCase):
                              for cid, entry in channels.items() if 'group-title="USA | ' in entry.info))
         self.assertEqual(app.render_playlist(channels, {}).splitlines()[1:], raw.splitlines()[1:])
 
-    def test_grabber_includes_previous_listings_date_only_for_usa(self):
+    def test_grabber_lookback_preserves_usa_dates_and_supports_mexico(self):
         workdir = app.DATA
         (workdir / "guide.xml").write_bytes(b"<tv/>")
         with patch.object(app.subprocess, "Popen") as process, patch.object(
@@ -75,10 +75,46 @@ class AppTests(unittest.TestCase):
             command, = process.call_args.args
             self.assertEqual(command[command.index("--days") + 1], "4")
             self.assertEqual(process.call_args.kwargs["env"]["CURR_DATE"], "2026-12-02T00:00:00Z")
+            app.grab_compatible_guide({}, workdir, 1, START, previous_date=True)
+            command, = process.call_args.args
+            self.assertEqual(command[command.index("--days") + 1], "4")
+            self.assertEqual(process.call_args.kwargs["env"]["CURR_DATE"], "2026-12-02T00:00:00Z")
             app.grab_compatible_guide({}, workdir, 1, START)
             command, = process.call_args.args
             self.assertEqual(command[command.index("--days") + 1], "3")
             self.assertEqual(process.call_args.kwargs["env"]["CURR_DATE"], "2026-12-03T00:00:00Z")
+
+    def test_equivalent_mexican_provider_offsets_represent_the_same_airing(self):
+        # Mi.tv's Golden Premier 05:32 UTC and GatoTV's 00:32 UTC-05 are the same airing.
+        self.assertEqual(app.xmltv_time("20261203053200 +0000"),
+                         app.xmltv_time("20261203003200 -0500"))
+        # Buenos Aires and Mexico City presentation offsets do not change the instant.
+        self.assertEqual(app.xmltv_time("20261203053200 +0000"),
+                         app.xmltv_time("20261203023200 -0300"))
+        self.assertEqual(app.xmltv_time("20261203053200 +0000"),
+                         app.xmltv_time("20261202233200 -0600"))
+
+    def test_mexico_provider_preference_does_not_change_usa_selection(self):
+        mexico = "Azteca7.mx@SD"
+        passport = ET.Element("channel", site_id="azteca-7/30990")
+        gato = ET.Element("channel", site_id="azteca_7")
+        both = {"tvpassport.com": {mexico: passport, FIRST: passport},
+                "gatotv.com": {mexico: gato, FIRST: gato}}
+        preferred = {mexico: ["gatotv.com", "azteca_7"], FIRST: ["gatotv.com", "azteca_7"]}
+        batches = app.next_batches(both, {mexico, FIRST}, preferred, {})
+        self.assertEqual(set(batches["tvpassport.com"]), {mexico})
+        self.assertEqual(set(batches["gatotv.com"]), {FIRST})
+
+    def test_mexican_schedule_placeholders_do_not_count_as_programmes(self):
+        cid = "Azteca7.mx@SD"
+        root = ET.fromstring(xml(cid))
+        programme = root.find("programme")
+        programme.find("title").text = "Programación de Azteca 7"
+        self.assertFalse(app.select_programmes(root, {cid}, START, START + timedelta(days=3)))
+        programme.find("title").text = "A confirmar"
+        self.assertFalse(app.select_programmes(root, {cid}, START, START + timedelta(days=3)))
+        programme.find("title").text = "Fútbol Mexicano Primera División"
+        self.assertIn(cid, app.select_programmes(root, {cid}, START, START + timedelta(days=3)))
 
     def test_xmltv_rating_and_child_order_are_normalized(self):
         root = ET.fromstring(xml(start="20261202200000 -0500"))

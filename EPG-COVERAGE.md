@@ -1,89 +1,55 @@
 # Live EPG coverage audit
 
-The clean Docker refresh completed at `2026-12-04T03:07:59.008144+00:00`. I compared the HTTP playlist and guide using case-sensitive feed IDs, validated the XMLTV against the official DTD, and checked timestamps and programmes in both the plain and compressed guide. Both guide URLs in the M3U header resolved to the same feed. The client device was outside this test. [XMLTV schema](https://github.com/XMLTV/xmltv/blob/master/xmltv.dtd)
+The fresh Docker refresh completed at `2026-12-04T03:29:36.636087+00:00`. The served playlist and guide used the same 84 exact IDs. The plain and compressed guides matched byte for byte after decompression. The guide passed the official XMLTV DTD. The original playlist file and USA provider mappings were unchanged. [XMLTV DTD](https://github.com/XMLTV/xmltv/blob/master/xmltv.dtd)
 
-| Playlist group | Selected | On air at measurement | Upcoming | All three UTC dates | Programmes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| USA | 59 | 59/59 | 59/59 | 59/59 | 5,565 |
-| Mexico | 25 | 13/25 | 25/25 | 23/25 | 1,012 |
-| Combined | 84 | 72/84 | 84/84 | 82/84 | 6,577 |
+| Lineup | Current | Upcoming | All three UTC dates | Programmes |
+| --- | ---: | ---: | ---: | ---: |
+| USA | 59/59 | 59/59 | 59/59 | 5,584 |
+| Mexico | 24/25 | 25/25 | 25/25 | 1,223 |
+| Combined | 83/84 | 84/84 | 84/84 | 6,807 |
 
-Current coverage means a programme start and stop enclose the measurement time. Upcoming coverage means at least one programme starts after it. Three-date coverage means an airing intersects each UTC date, even if the schedule has gaps.
+Current means a valid programme enclosed the measurement instant. Upcoming means a programme starts after it. Three-date coverage requires an airing on each requested UTC date.
 
-## Cause and repairs
+## Mexican provider dates and regional identities
 
-The previous downloaded XMLTV contained matching channel IDs and upcoming airings for the reported feeds, but 33 of 33 had no on-air programme at the earlier audit time. Many first airings were at 11:00 UTC. The USA grabber now requests the preceding provider date to include programmes still airing after midnight UTC.
+The previous XMLTV had future entries for the 11 reported feeds and no current entry for any of them at its audit instant. The affected per-day providers now request the preceding listings date. The published guide still covers the current UTC date and the next two dates, including airings already in progress. The affected feeds keep trying eligible alternatives when current data is missing.
 
-The previous XMLTV also had text-only ratings, unsupported series identifiers, and child elements out of schema order. The service now serializes those programme records in XMLTV order and retains the rating value in the standard element. Mexican playlist entries and provider mappings are unchanged.
+The Golden Premier cross-check paired Mi.tv Colombia’s 05:32 UTC entry with GatoTV’s 00:32 at UTC−05. That instant is 02:32 in Buenos Aires and 23:32 on the preceding date in Mexico City. The published guide preserves source offsets and compares instants in UTC. TLNovelas Mexico and TLNovelas Latin America use separate listings. Discovery Home & Health South uses an Argentina listing. Azteca 7 uses the verified XHIMT Mexico City schedule with individual programme titles. The generic station listing and Honduras variant are excluded, and schedule placeholders are excluded from coverage. [Golden Premier listing](https://www.gatotv.com/canal/golden_premier) · [Argentina guide](https://mi.tv/ar/programacion) · [Mexico guide](https://mi.tv/mx/programacion)
 
-Cartoon Network East and West use distinct U.S. feeds. The verified Pacific mappings for Cartoon Network West and Cinemax West take precedence over fallback listings. The fallback catalog excludes known non-U.S. mappings for Cartoon Network West, Food Network East, and HGTV East. FNX uses its broadcaster’s FNX NAT listings in Pacific time. [FNX schedule](https://fnx.org/schedule)
+The live XHIMT guide listed Monterrey vs. Chivas de Guadalajara beginning at 02:45 UTC, ahead of the broadcaster’s announced 03:00 UTC kickoff. [TV Azteca’s match announcement](https://www.tvazteca.com/azteca7/chismes-deportivos/partidos-que-transmitira-azteca-7-de-las-semifinales-de-la-liga-bbva-mx/)
 
-## Reported USA feeds
+## All 25 Mexican feeds
 
-| Feed | Exact ID | On-air title at measurement | Upcoming | UTC dates | Provider |
+| Feed ID | Previous current | Current title | Upcoming | UTC dates | Primary provider and key |
 | --- | --- | --- | --- | ---: | --- |
-| Charge! | `Charge.us@SD` | Law & Order: Criminal Intent | Yes | 3/3 | tvpassport.com |
-| Cinemax Classics | `CinemaxClassics.us@East` | Flashpoint | Yes | 3/3 | tvpassport.com |
-| Cinemax Hits | `CinemaxHits.us@East` | Dawn of the Planet of the Apes | Yes | 3/3 | tvpassport.com |
-| Cinemax West | `Cinemax.us@West` | Batman Returns | Yes | 3/3 | tvpassport.com |
-| IFC | `IFC.us@East` | Two and a Half Men | Yes | 3/3 | tvpassport.com |
-| Movies! | `Movies.us@SD` | Party Girl | Yes | 3/3 | tvpassport.com |
-| Movies! KPVM-LD | `Movies.us@KPVMLD` | It Happened on Fifth Avenue (1947) | Yes | 3/3 | ontvtonight.com |
-| Comet | `Comet.us@SD` | The X-Files | Yes | 3/3 | tvpassport.com |
-| E! | `E.us@East` | Couples Retreat | Yes | 3/3 | tvpassport.com |
-| Fuse | `Fuse.us@East` | Cheaters | Yes | 3/3 | tvpassport.com |
-| Great Entertainment Television | `GreatEntertainmentTelevision.us@SD` | House | Yes | 3/3 | ontvtonight.com |
-| MTV | `MTV.us@East` | The Wolf of Wall Street | Yes | 3/3 | tvpassport.com |
-| Roar | `Roar.us@SD` | Saturday Night Live | Yes | 3/3 | ontvtonight.com |
-| The Nest | `TheNest.us@SD` | Cajun Pawn Stars | Yes | 3/3 | tvpassport.com |
-| American Heroes Channel | `AmericanHeroesChannel.us@SD` | Codes and Conspiracies | Yes | 3/3 | tvpassport.com |
-| Animal Planet | `AnimalPlanet.us@East` | Pit Bulls and Parolees | Yes | 3/3 | tvpassport.com |
-| Investigation Discovery | `InvestigationDiscovery.us@East` | My Brother's Killer | Yes | 3/3 | tvpassport.com |
-| We TV | `WeTV.us@East` | NCIS | Yes | 3/3 | tvpassport.com |
-| Boomerang | `Boomerang.us@SD` | Clarence | Yes | 3/3 | tvpassport.com |
-| Disney Junior | `DisneyJunior.us@East` | Bluey | Yes | 3/3 | tvpassport.com |
-| Starz Kids & Family | `StarzKidsFamily.us@East` | Centurion: The Dancing Stallion | Yes | 3/3 | tvpassport.com |
-| Cartoon Network | `CartoonNetwork.us@East` | Family Guy | Yes | 3/3 | tvpassport.com |
-| Cartoon Network West | `CartoonNetwork.us@West` | Bob's Burgers | Yes | 3/3 | tvpassport.com |
-| MeTV Toons | `MeTVToons.us@SD` | Cartoon All-Stars | Yes | 3/3 | tvinsider.com |
-| Laff | `Laff.us@SD` | The Middle | Yes | 3/3 | tvpassport.com |
-| Starz Comedy | `StarzComedy.us@East` | Phat Beach | Yes | 3/3 | tvpassport.com |
-| Positiv TV | `PositivTV.us@SD` | Christmas With the Karountzoses | Yes | 3/3 | tvpassport.com |
-| Showtime Family Zone | `ShowtimeFamilyZone.us@East` | Race for Your Life, Charlie Brown! | Yes | 3/3 | tvpassport.com |
-| Cooking Channel | `CookingChannel.us@SD` | Cheap Eats | Yes | 3/3 | tvpassport.com |
-| Food Network | `FoodNetwork.us@East` | Holiday Wars | Yes | 3/3 | tvpassport.com |
-| FNX | `FNX.us@SD` | Cheyenne and Arapaho Productions Podcast | Yes | 3/3 | fnx.org |
-| Fun Roads | `FunRoads.us@SD` | Chasin' the Sun | Yes | 3/3 | tvpassport.com |
-| HGTV | `HGTV.us@East` | House Hunters International | Yes | 3/3 | tvpassport.com |
+| `AzCinema.mx@SD` | No | Río escondido | Yes | 3/3 | mi.tv / cl#az-cinema |
+| `CineLatino.mx@SD` | No | Las Zetas | Yes | 3/3 | mi.tv / ar#cine-latino |
+| `ClaroCinema.mx@SD` | Yes | Persíguelas Y Alcánzalas | Yes | 3/3 | siba.com.co / 985 |
+| `DePeliculaLatinAmerica.mx@SD` | No | El fugitivo | Yes | 3/3 | mi.tv / ar#de-pelicula |
+| `Filmex.mx@SD` | Yes | El hijo del palenque | Yes | 3/3 | roku-local / 1e2a4ec82eb65f729ad7484337c0bcd4 |
+| `FilmexClasico.mx@SD` | Yes | Contra viento y marea | Yes | 3/3 | roku-local / 50cd4d6c632d5172834eb5b77fa395c6 |
+| `GoldenPremier.mx@SD` | No | El poderoso Victoria | Yes | 3/3 | mi.tv / co#golden-premier-hd |
+| `GoldenPremier2.mx@SD` | Yes | Sin señas particulares | Yes | 3/3 | epgshare-mx1 / Canal.Golden.Premier.2.mx |
+| `MultiPremier.mx@SD` | No | Inglés chapurreado | Yes | 3/3 | mi.tv / gt#multipremier |
+| `AztecaInternacional.mx@SD` | Yes | Mujeres rompiendo el silencio | Yes | 3/3 | roku-local / 5e709cfe55d955ec899903cde681a5a4 |
+| `bitMe.mx@SD` | Yes | Dragon Ball GT | Yes | 3/3 | epgshare-mx1 / Canal.BitMe.mx |
+| `bitMeLatinAmerica.mx@SD` | Yes | Dragon Ball GT | Yes | 3/3 | programacion.tcc.com.uy / 266 |
+| `AzCorazon.mx@SD` | No | Cosas de la vida | Yes | 3/3 | mi.tv / ar#az-corazon |
+| `TlnovelasLatinAmerica.mx@SD` | No | El privilegio de amar | Yes | 3/3 | mi.tv / ar#tlnovelas |
+| `TlnovelasMexico.mx@SD` | No | El privilegio de amar | Yes | 3/3 | mi.tv / mx#tlnovelas |
+| `NationalGeographic.mx@SD` | Yes | Tucci en Italia | Yes | 3/3 | epgshare-mx1 / Canal.National.Geographic.(México).mx |
+| `DistritoComedia.mx@SD` | Yes | Una familia de diez | Yes | 3/3 | epgshare-mx1 / Canal.Distrito.Comedia.mx |
+| `Azteca7.mx@SD` | No | Fútbol Mexicano Primera División | Yes | 3/3 | tvpassport.com / azteca-xhimt-mexico-city-mexico/14828 |
+| `AztecaUno.mx@SD` | Yes | La granja VIP | Yes | 3/3 | epgshare-mx1 / Canal.Azteca.Uno.mx |
+| `AztecaUno.mx@Plus1` | No | — | Yes | 3/3 | — |
+| `Canal5.mx@SD` | Yes | Liga MX Apertura 2026 | Yes | 3/3 | epgshare-mx1 / Canal.5.de.México.(XHGC).mx |
+| `LasEstrellas.mx@SD` | Yes | Sabor a ti | Yes | 3/3 | epgshare-mx1 / Canal.2.de.México.(Canal.Las.Estrellas.-.XEW).mx |
+| `LasEstrellasLatinAmerica.mx@SD` | No | Burócratas | Yes | 3/3 | mi.tv / ar#canal-de-las-estrellas |
+| `MVSTV.mx@SD` | Yes | Sin filtros | Yes | 3/3 | epgshare-mx1 / MVS.TV.mx |
+| `DiscoveryHomeHealthLatinAmerica.mx@South` | No | Dra. Sandra Lee: especialista en piel | Yes | 3/3 | mi.tv / ar#discovery-home-and-health |
 
-33 of the 33 reported feeds had both a current and an upcoming programme.
+## Remaining gaps
 
-## Removed USA feeds
+- `AztecaUno.mx@Plus1` had no current airing at the measurement instant. Its first upcoming entry began at 03:30 UTC, and it had airings on all three dates. This feed was outside the 11 requested repairs.
 
-| Feed | Exact ID |
-| --- | --- |
-| TCM | `TCM.us@East` |
-| TVS Drive In Movie | `TVSDriveInMovie.us@SD` |
-| TVS Film Noir Network | `TVSFilmNoirNetwork.us@SD` |
-| TVS Flashback Network | `TVSFlashbackNetwork.us@SD` |
-| TVS Vintage Network | `TVSVintageNetwork.us@SD` |
-| TVS Hi Tops | `TVSHiTops.us@SD` |
-| TVS Pinball Network | `TVSPinballNetwork.us@SD` |
-| TVS Comedy Network | `TVSComedyNetwork.us@SD` |
-| TVS Cipher Network | `TVSCipherNetwork.us@SD` |
-| TVS Classic Movies | `TVSClassicMovies.us@SD` |
-| TVS Hollywood History | `TVSHollywoodHistory.us@SD` |
-| TVS Mainstreet | `TVSMainstreet.us@SD` |
-| TVS Nostalgia | `TVSNostalgia.us@SD` |
-| TVS Nostalgia Movies | `TVSNostalgiaMovies.us@SD` |
-| TVS Pet Parade Network | `TVSPetParadeNetwork.us@SD` |
-| TVS Quiz Show Network | `TVSQuizShowNetwork.us@SD` |
-| TVS Talk Network | `TVSTalkNetwork.us@SD` |
-| TVS Tally Ho | `TVSTallyHo.us@SD` |
-| TVS Tavern | `TVSTavern.us@SD` |
-| TVS Western Movie | `TVSWesternMovie.us@SD` |
-| Arkansas PBS | `PBS.us@KETS` |
-| KQED-DT2 | `PBS.us@KQED` |
-| KVIE-DT2 | `PBS.us@KVIE` |
-
-[Previous 107-feed audit](https://github.com/CJNG20u/xlab-iptv-epg/blob/39613e9/EPG-COVERAGE.md)
+[Previous USA repair audit](https://github.com/CJNG20u/xlab-iptv-epg/blob/569fb20/EPG-COVERAGE.md)

@@ -48,6 +48,14 @@ WRONG_USA_MAPPINGS = {
     ("FoodNetwork.us@East", "chaines-tv.orange.fr", "90406"),
     ("HGTV.us@East", "web.magentatv.de", "3583"),
 }
+MEXICO_REPAIR_IDS = {
+    "AzCinema.mx@SD", "CineLatino.mx@SD", "DePeliculaLatinAmerica.mx@SD",
+    "GoldenPremier.mx@SD", "MultiPremier.mx@SD", "AzCorazon.mx@SD",
+    "TlnovelasLatinAmerica.mx@SD", "TlnovelasMexico.mx@SD", "Azteca7.mx@SD",
+    "LasEstrellasLatinAmerica.mx@SD", "DiscoveryHomeHealthLatinAmerica.mx@South",
+}
+UNVERIFIED_AZTECA7_SOURCES = {("mi.tv", "hn#azteca-7"), ("tvpassport.com", "azteca-7/30990")}
+MEXICO_PLACEHOLDERS = {"a confirmar", "programación de azteca 7"}
 CHANNEL_ID = re.compile(r"[A-Za-z0-9_-]+\.[a-z]{2}@[A-Za-z0-9_-]+")
 EXTINF = re.compile(r'#EXTINF:-?\d+(?:\s+[\w-]+="[^"]*")*,\s*\S.*')
 HOST = re.compile(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?")
@@ -213,6 +221,8 @@ def discover_providers(channels):
                     continue
                 if (cid, site, key) in WRONG_USA_MAPPINGS:
                     continue
+                if cid == "Azteca7.mx@SD" and (site, key) in UNVERIFIED_AZTECA7_SOURCES:
+                    continue
                 existing = providers[site].get(cid)
                 language = "es" if cid.split("@")[0].endswith(".mx") else "en"
                 if existing is None or (existing.get("lang") != language
@@ -227,17 +237,18 @@ def discover_providers(channels):
     return providers
 
 
-def grab_compatible_guide(mappings, workdir, timeout, started, *, usa=False):
+def grab_compatible_guide(mappings, workdir, timeout, started, *, usa=False, previous_date=False):
     selected = ET.Element("channels")
     selected.extend(mappings.values())
     channels = workdir / "selected.channels.xml"
     output = workdir / "guide.xml"
     ET.ElementTree(selected).write(channels, encoding="utf-8", xml_declaration=True)
     output.unlink(missing_ok=True)
-    # The previous US listings date can still be on air after midnight UTC.
-    first_date = started - timedelta(days=1) if usa else started
+    # The preceding local listings date can still be on air after midnight UTC.
+    lookback = usa or previous_date
+    first_date = started - timedelta(days=1) if lookback else started
     command = ["node", "-r", "@swc-node/register", "scripts/commands/epg/grab.ts",
-               "--channels", str(channels), "--output", str(output), "--days", "4" if usa else "3",
+               "--channels", str(channels), "--output", str(output), "--days", "4" if lookback else "3",
                "--maxConnections", "2", "--timeout", "15000", "--delay", "250"]
     env = {**os.environ, "DATA_DIR": str(EPG / "temp/data"),
            "CURR_DATE": first_date.strftime("%Y-%m-%dT00:00:00Z")}
@@ -305,7 +316,10 @@ def select_programmes(root, ids, start, end):
         cid = entry.get("channel")
         if cid not in ids or cid not in declared:
             continue
-        if not any((title.text or "").strip() for title in entry.findall("title")):
+        titles = {(title.text or "").strip().casefold() for title in entry.findall("title")}
+        if cid in MEXICO_REPAIR_IDS:
+            titles -= MEXICO_PLACEHOLDERS
+        if not (titles - {""}):
             continue
         try:
             begins = xmltv_time(entry.get("start", ""))
@@ -462,8 +476,11 @@ def next_batches(providers, pending, preferred, failures):
         choices = [site for site in providers if cid in providers[site]]
         if not choices:
             continue
+        mexico_primary = ("tvpassport.com" if cid == "Azteca7.mx@SD" else
+                          "mi.tv" if cid in MEXICO_REPAIR_IDS else None)
         site = min(choices, key=lambda name: (
             failures.get(name, 0) >= 3,
+            name != mexico_primary,
             preferred.get(cid) != [name, providers[name][cid].get("site_id")],
             PROVIDER_PRIORITY.get(name, 2), name,
         ))
@@ -488,6 +505,7 @@ def update_epg(channels):
     preferred, failures = provider_history()
     preferred = {cid: entry for cid, entry in preferred.items() if cid in channels}
     usa_ids = {cid for cid, channel in channels.items() if 'group-title="USA | ' in channel.info}
+    require_current = usa_ids | MEXICO_REPAIR_IDS
     programmes = {}
     cached = cache_programmes(channels, started, end)
     initial = not cached
@@ -511,6 +529,10 @@ def update_epg(channels):
             usa = site not in regional_epg.SOURCES and bool(candidates & usa_ids)
             if usa:
                 candidates = candidates & usa_ids
+            mexico_lookback = (not usa and site not in regional_epg.SOURCES
+                               and bool(candidates & MEXICO_REPAIR_IDS))
+            if mexico_lookback:
+                candidates = candidates & MEXICO_REPAIR_IDS
             ordered = sorted(candidates, key=lambda cid: (cid not in PRIORITY_FEEDS, cid))
             batch = {cid: providers[site].pop(cid) for cid in ordered}
             LOG.info("Grabbing three days from %s for %s selected channels", site, len(batch))
@@ -522,14 +544,16 @@ def update_epg(channels):
                 if site in regional_epg.SOURCES:
                     xml = regional_epg.grab(site, batch, fetch, started)
                 else:
-                    xml = grab_compatible_guide(batch, workdir, timeout, started, usa=usa)
+                    xml = grab_compatible_guide(batch, workdir, timeout, started, usa=usa,
+                                                previous_date=mexico_lookback)
                 fresh = read_programmes(xml, batch, started, end)
             except (OSError, subprocess.SubprocessError, ValueError, ET.ParseError) as exc:
                 not_found = int(isinstance(exc, HTTPError) and exc.code == 404)
                 if isinstance(exc, ProviderUnavailable):
-                    if usa:
+                    if usa or mexico_lookback:
+                        attempted = usa_ids if usa else MEXICO_REPAIR_IDS
                         providers[site] = {cid: mapping for cid, mapping in providers[site].items()
-                                           if cid not in usa_ids}
+                                           if cid not in attempted}
                     else:
                         providers[site].clear()
                     unavailable.append(site)
@@ -552,7 +576,8 @@ def update_epg(channels):
                     merge_schedule(programmes[cid], schedule)
                 schedule = programmes[cid]
                 if (len(schedule_days(schedule, started)) == 3
-                        and (cid not in usa_ids or has_current_programme(schedule, started))):
+                        and (cid not in require_current
+                             or has_current_programme(schedule, started))):
                     pending.discard(cid)
             if initial and fresh:
                 publish_guide(channels, programmes)
@@ -565,7 +590,8 @@ def update_epg(channels):
     fresh_ids = set(programmes)
     for cid, schedule in cached.items():
         if cid in programmes:
-            merge_schedule(programmes[cid], schedule)
+            if cid not in MEXICO_REPAIR_IDS:
+                merge_schedule(programmes[cid], schedule)
         else:
             programmes[cid] = schedule
     stats = coverage(channels, programmes, now())

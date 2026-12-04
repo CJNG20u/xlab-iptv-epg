@@ -1,9 +1,15 @@
 [
   {
+    "channel": "AzCinema.mx@SD",
+    "site": "gatotv.com",
+    "site_id": "cinema",
+    "evidence": "GatoTV identifies Canal Cinema as TV Azteca Cinema, formerly Az Cinema."
+  },
+  {
     "channel": "Azteca7.mx@SD",
     "site": "tvpassport.com",
-    "site_id": "azteca-7/30990",
-    "evidence": "Azteca 7 — Mexican national Azteca 7 service."
+    "site_id": "azteca-xhimt-mexico-city-mexico/14828",
+    "evidence": "XHIMT Mexico City exact station listing publishes individual programmes; the generic Azteca 7 listing only repeats a placeholder."
   },
   {
     "channel": "AztecaUno.mx@Plus1",
@@ -84,6 +90,12 @@
     "evidence": "TV Insider lists the national Comet network."
   },
   {
+    "channel": "DiscoveryHomeHealthLatinAmerica.mx@South",
+    "site": "gatotv.com",
+    "site_id": "discovery_home_and_health_argentina",
+    "evidence": "The Argentina schedule corresponds to the IPTV-org South feed covering Argentina, Paraguay and Uruguay."
+  },
+  {
     "channel": "FNX.us@SD",
     "site": "ontvtonight.com",
     "site_id": "us#1719454191/fnx",
@@ -136,6 +148,12 @@
     "site": "tvpassport.com",
     "site_id": "movies/11047",
     "evidence": "Movies! — National Movies! network listing."
+  },
+  {
+    "channel": "MultiPremier.mx@SD",
+    "site": "gatotv.com",
+    "site_id": "multipremier",
+    "evidence": "GatoTV lists the original Multipremier channel separately from other Premier services."
   },
   {
     "channel": "Nosey.us@UK",
